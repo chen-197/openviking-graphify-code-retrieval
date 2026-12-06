@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+runtime="${OPENVIKING_CODE_RUNTIME:-$HOME/.local/bin/openviking-code-runtime}"
+
+cleanup() {
+  "$runtime" stop >/dev/null 2>&1 || true
+}
+trap cleanup EXIT INT TERM
+
+"$runtime" start
+while sleep 30; do
+  if ! "$runtime" status >/dev/null 2>&1; then
+    "$runtime" start || true
+  fi
+done

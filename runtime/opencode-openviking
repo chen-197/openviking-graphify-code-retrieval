@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export OPENCODE_DISABLE_MODELS_FETCH="${OPENCODE_DISABLE_MODELS_FETCH:-true}"
+"$HOME/.local/bin/openviking-ready"
+exec "$HOME/.local/bin/opencode" "$@"

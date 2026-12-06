@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.env
+.env.*
+.openviking/
+.opencode/
+*.clixml
+ov.conf
+ovcli.conf
