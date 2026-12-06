@@ -41,3 +41,7 @@ opencode debug skill
 ```text
 python validate-release.py --skill-source openviking-graphify-code-retrieval --universal . --zip dist/openviking-graphify-code-retrieval-v5.3.5.zip
 ```
+
+## 许可
+
+本仓库采用 [MIT 许可](LICENSE)。

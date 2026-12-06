@@ -36,7 +36,7 @@
     "openviking-graphify-code-retrieval/scripts/uninstall-opencode-tools.sh": "da2bba87886ee37fe7b0b6c699838b7ffa0ffd447b35827b432aee9af1362ecd",
     "openviking-graphify-code-retrieval/SKILL.md": "c2bb06f5b4cc9d9bd232cec3fc97ecff1624788fa7ef58d8da8f15178daa8dbb",
     "RELEASE-NOTES-V5.3.5.zh-CN.md": "4555a2d501d49824a3f15dbe8f7f3bb93de0b7141d96b9c747fcd1c98f0dadf8",
-    "TECHNICAL-WHITEPAPER.zh-CN.md": "c9294dab3acb2c4ec3c15e9751fd80aa7e32b83a5b09573977cdbfb02513ea1f",
+    "TECHNICAL-WHITEPAPER.zh-CN.md": "83223f4450732bb4c08a03d2f19905c4c1c7791b76834058ec18f6f84ff9dbad",
     "runtime/opencode-openviking.ps1": "7260da37dd8013175155f0df8c3bb1d86cc76291e36705d60b5bb6a944ce2434"
   },
   "validation": {
