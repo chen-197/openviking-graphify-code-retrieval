@@ -1124,6 +1124,14 @@ async function graphCommitMetadata(graphPath: string): Promise<JsonObject> {
     const stat = await lstat(graphPath)
     if (!stat.isFile()) return { commit: "", source: "unavailable" }
     if (stat.size > 256 * 1024 * 1024) return { commit: "", source: "graph-too-large" }
+    const cached = graphCache.get(graphPath)
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      const commit = cached.builtAtCommit || cached.commit || ""
+      return {
+        commit,
+        source: cached.builtAtCommit ? "graph.json.built_at_commit" : (cached.commit ? "graph.json.commit" : "missing"),
+      }
+    }
     const graph = JSON.parse(await Bun.file(graphPath).text()) as JsonObject
     const commit = String(graph.built_at_commit ?? graph.commit ?? "").trim()
     return {
@@ -1142,6 +1150,9 @@ type GraphEdge = JsonObject & { source: string; target: string }
 type GraphIndex = {
   path: string
   mtimeMs: number
+  size: number
+  builtAtCommit?: string
+  commit?: string
   directed: boolean
   nodes: Map<string, GraphNode>
   sourceFiles: Set<string>
@@ -1158,6 +1169,7 @@ type GraphIndex = {
 }
 
 const graphCache = new Map<string, GraphIndex>()
+const graphInFlight = new Map<string, { mtimeMs: number; size: number; promise: Promise<GraphIndex> }>()
 const architectureSeedMemoryCache = new Map<string, JsonObject>()
 let architectureSeedDiskCache: JsonObject | undefined
 
@@ -2096,87 +2108,101 @@ export async function loadGraph(graphPath: string): Promise<GraphIndex> {
   if (!stat.isFile()) throw new Error(`Configured Graphify path is not a file: ${graphPath}`)
   if (stat.size > 256 * 1024 * 1024) throw new Error(`Graphify graph exceeds the 256 MB safety limit: ${graphPath}`)
   const cached = graphCache.get(graphPath)
-  if (cached?.mtimeMs === stat.mtimeMs) return cached
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached
+  const inflight = graphInFlight.get(graphPath)
+  if (inflight && inflight.mtimeMs === stat.mtimeMs && inflight.size === stat.size) return inflight.promise
 
-  const raw = JSON.parse(await Bun.file(graphPath).text()) as JsonObject
-  const rawNodes = Array.isArray(raw.nodes) ? raw.nodes : []
-  const rawEdges = Array.isArray(raw.links) ? raw.links : Array.isArray(raw.edges) ? raw.edges : []
-  const nodes = new Map<string, GraphNode>()
-  const sourceFiles = new Set<string>()
-  const aliases = new Map<string, string[]>()
-  const outgoing = new Map<string, GraphEdge[]>()
-  const incoming = new Map<string, GraphEdge[]>()
-  let semanticEndpointEdges = 0
-  let fallbackEndpointEdges = 0
-  let metadataInferredEdges = 0
-  let metadataNonInferredEdges = 0
-  let locatedEdges = 0
-  let excludedNodes = 0
-  let excludedEdges = 0
+  const buildPromise = (async (): Promise<GraphIndex> => {
+    const raw = JSON.parse(await Bun.file(graphPath).text()) as JsonObject
+    const rawNodes = Array.isArray(raw.nodes) ? raw.nodes : []
+    const rawEdges = Array.isArray(raw.links) ? raw.links : Array.isArray(raw.edges) ? raw.edges : []
+    const nodes = new Map<string, GraphNode>()
+    const sourceFiles = new Set<string>()
+    const aliases = new Map<string, string[]>()
+    const outgoing = new Map<string, GraphEdge[]>()
+    const incoming = new Map<string, GraphEdge[]>()
+    let semanticEndpointEdges = 0
+    let fallbackEndpointEdges = 0
+    let metadataInferredEdges = 0
+    let metadataNonInferredEdges = 0
+    let locatedEdges = 0
+    let excludedNodes = 0
+    let excludedEdges = 0
 
-  for (const item of rawNodes) {
-    const id = String(item?.id ?? "")
-    if (!id) continue
-    const node = { ...item, id }
-    if (!graphNodeIsUsable(node)) {
-      excludedNodes += 1
-      continue
+    for (const item of rawNodes) {
+      const id = String(item?.id ?? "")
+      if (!id) continue
+      const node = { ...item, id }
+      if (!graphNodeIsUsable(node)) {
+        excludedNodes += 1
+        continue
+      }
+      nodes.set(id, node)
+      const file = safeRelativeSourcePath(node.file ?? node.path ?? node.filepath ?? node.source_file)
+      if (file) sourceFiles.add(file)
+      for (const alias of graphNodeAliases(node)) aliases.set(alias, [...(aliases.get(alias) ?? []), id])
     }
-    nodes.set(id, node)
-    const file = safeRelativeSourcePath(node.file ?? node.path ?? node.filepath ?? node.source_file)
-    if (file) sourceFiles.add(file)
-    for (const alias of graphNodeAliases(node)) aliases.set(alias, [...(aliases.get(alias) ?? []), id])
-  }
-  for (const item of rawEdges) {
-    const storedSource = String(item?.source?.id ?? item?.source ?? "")
-    const storedTarget = String(item?.target?.id ?? item?.target ?? "")
-    const semanticSource = String(item?._src?.id ?? item?._src ?? "")
-    const semanticTarget = String(item?._tgt?.id ?? item?._tgt ?? "")
-    const hasSemanticEndpoints = Boolean(
-      semanticSource && semanticTarget && nodes.has(semanticSource) && nodes.has(semanticTarget),
-    )
-    const source = hasSemanticEndpoints ? semanticSource : storedSource
-    const target = hasSemanticEndpoints ? semanticTarget : storedTarget
-    if (!source || !target || !nodes.has(source) || !nodes.has(target)) {
-      excludedEdges += 1
-      continue
+    for (const item of rawEdges) {
+      const storedSource = String(item?.source?.id ?? item?.source ?? "")
+      const storedTarget = String(item?.target?.id ?? item?.target ?? "")
+      const semanticSource = String(item?._src?.id ?? item?._src ?? "")
+      const semanticTarget = String(item?._tgt?.id ?? item?._tgt ?? "")
+      const hasSemanticEndpoints = Boolean(
+        semanticSource && semanticTarget && nodes.has(semanticSource) && nodes.has(semanticTarget),
+      )
+      const source = hasSemanticEndpoints ? semanticSource : storedSource
+      const target = hasSemanticEndpoints ? semanticTarget : storedTarget
+      if (!source || !target || !nodes.has(source) || !nodes.has(target)) {
+        excludedEdges += 1
+        continue
+      }
+      if (hasSemanticEndpoints) semanticEndpointEdges += 1
+      else fallbackEndpointEdges += 1
+      const edge = { ...item, source, target }
+      if (graphEdgeIsInferred(edge)) metadataInferredEdges += 1
+      else metadataNonInferredEdges += 1
+      if (completeGraphPosition(graphEdgeSource(edge))) locatedEdges += 1
+      outgoing.set(source, [...(outgoing.get(source) ?? []), edge])
+      incoming.set(target, [...(incoming.get(target) ?? []), edge])
     }
-    if (hasSemanticEndpoints) semanticEndpointEdges += 1
-    else fallbackEndpointEdges += 1
-    const edge = { ...item, source, target }
-    if (graphEdgeIsInferred(edge)) metadataInferredEdges += 1
-    else metadataNonInferredEdges += 1
-    if (completeGraphPosition(graphEdgeSource(edge))) locatedEdges += 1
-    outgoing.set(source, [...(outgoing.get(source) ?? []), edge])
-    incoming.set(target, [...(incoming.get(target) ?? []), edge])
-  }
 
-  const index = {
-    path: graphPath,
-    mtimeMs: stat.mtimeMs,
-    directed: raw.directed === true,
-    nodes,
-    sourceFiles,
-    aliases,
-    outgoing,
-    incoming,
-    semanticEndpointEdges,
-    fallbackEndpointEdges,
-    metadataInferredEdges,
-    metadataNonInferredEdges,
-    locatedEdges,
-    excludedNodes,
-    excludedEdges,
-  }
-  for (const node of nodes.values()) {
-    for (const alias of graphOwnerQualifiedAliases(index, node)) {
-      const ids = aliases.get(alias) ?? []
-      if (!ids.includes(node.id)) ids.push(node.id)
-      aliases.set(alias, ids)
+    const index: GraphIndex = {
+      path: graphPath,
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      builtAtCommit: String(raw.built_at_commit ?? "").trim() || undefined,
+      commit: String(raw.commit ?? "").trim() || undefined,
+      directed: raw.directed === true,
+      nodes,
+      sourceFiles,
+      aliases,
+      outgoing,
+      incoming,
+      semanticEndpointEdges,
+      fallbackEndpointEdges,
+      metadataInferredEdges,
+      metadataNonInferredEdges,
+      locatedEdges,
+      excludedNodes,
+      excludedEdges,
     }
+    for (const node of nodes.values()) {
+      for (const alias of graphOwnerQualifiedAliases(index, node)) {
+        const ids = aliases.get(alias) ?? []
+        if (!ids.includes(node.id)) ids.push(node.id)
+        aliases.set(alias, ids)
+      }
+    }
+    graphCache.set(graphPath, index)
+    return index
+  })()
+
+  graphInFlight.set(graphPath, { mtimeMs: stat.mtimeMs, size: stat.size, promise: buildPromise })
+  try {
+    return await buildPromise
+  } finally {
+    if (graphInFlight.get(graphPath)?.promise === buildPromise) graphInFlight.delete(graphPath)
   }
-  graphCache.set(graphPath, index)
-  return index
 }
 
 const gitQueryCache = new Map<string, { value: string; expiresAt: number }>()
@@ -2914,12 +2940,12 @@ async function graphPreflight(context: any): Promise<JsonObject> {
       reason: (error as any)?.code === "ENOENT" ? "graph file not found" : "graph path is unreadable",
     })
   }
-  const graphMetadata = await graphCommitMetadata(graphPath)
+  const [graphMetadata, currentCommit] = await Promise.all([
+    graphCommitMetadata(graphPath),
+    currentGitCommit(context.worktree).catch(() => ""),
+  ])
   const graphCommit = String(graphMetadata.commit ?? "")
-  let currentCommit = ""
-  try {
-    currentCommit = await currentGitCommit(context.worktree)
-  } catch {
+  if (!currentCommit) {
     return graphFreshnessResult({
       available: true,
       graph_path: graphPath,
@@ -2934,9 +2960,18 @@ async function graphPreflight(context: any): Promise<JsonObject> {
   {
     const graphDirectory = path.dirname(graphPath)
     try {
-      const recordedRoot = (await readFile(path.join(graphDirectory, ".graphify_root"), "utf8")).trim()
-      const manifest = JSON.parse(await readFile(path.join(graphDirectory, "manifest.json"), "utf8")) as Record<string, { mtime?: number }>
       const normalizedWorktree = path.resolve(context.worktree)
+      const gitStatusPromise = cachedGitStdout(
+        normalizedWorktree,
+        "status:porcelain",
+        ["status", "--porcelain=v1", "--untracked-files=all"],
+      )
+      const [rawRoot, rawManifest] = await Promise.all([
+        readFile(path.join(graphDirectory, ".graphify_root"), "utf8"),
+        readFile(path.join(graphDirectory, "manifest.json"), "utf8"),
+      ])
+      const recordedRoot = rawRoot.trim()
+      const manifest = JSON.parse(rawManifest) as Record<string, { mtime?: number }>
       const normalizeIdentity = (value: string) => {
         const normalized = path.resolve(value).replace(/\\/g, "/")
         return IS_WINDOWS ? normalized.toLowerCase() : normalized
@@ -2944,25 +2979,24 @@ async function graphPreflight(context: any): Promise<JsonObject> {
       const rootMatch = normalizeIdentity(recordedRoot) === normalizeIdentity(normalizedWorktree)
       const currentMtimes: Record<string, number> = {}
       const unsafePaths: string[] = []
-      await Promise.all(Object.keys(manifest).map(async (repositoryPath) => {
-        const absolute = path.resolve(normalizedWorktree, repositoryPath)
-        const inside = absolute === normalizedWorktree || absolute.startsWith(`${normalizedWorktree}${path.sep}`)
-        if (!inside) {
-          unsafePaths.push(repositoryPath)
-          return
-        }
-        try {
-          currentMtimes[repositoryPath] = (await lstat(absolute)).mtimeMs
-        } catch {
-          // The pure evaluator records absent files as missing.
-        }
-      }))
+      const [_, statusRes] = await Promise.all([
+        Promise.all(Object.keys(manifest).map(async (repositoryPath) => {
+          const absolute = path.resolve(normalizedWorktree, repositoryPath)
+          const inside = absolute === normalizedWorktree || absolute.startsWith(`${normalizedWorktree}${path.sep}`)
+          if (!inside) {
+            unsafePaths.push(repositoryPath)
+            return
+          }
+          try {
+            currentMtimes[repositoryPath] = (await lstat(absolute)).mtimeMs
+          } catch {
+            // The pure evaluator records absent files as missing.
+          }
+        })),
+        gitStatusPromise,
+      ])
       const snapshot = evaluateGraphifyManifestSnapshot(manifest, currentMtimes)
-      const { stdout: statusOutput, exitCode: statusExit } = await cachedGitStdout(
-        normalizedWorktree,
-        "status:porcelain",
-        ["status", "--porcelain=v1", "--untracked-files=all"],
-      )
+      const { stdout: statusOutput, exitCode: statusExit } = statusRes
       const workingChanges = statusExit === 0
         ? statusOutput.split(/\r?\n/).map((line) => line.slice(3).trim()).filter(Boolean)
         : ["<git-status-unavailable>"]
@@ -4283,6 +4317,83 @@ export const index_repository = tool({
       }
     }
 
+    if (!existing && !CONFIGURED_SOURCE_ROOT && root === DEFAULT_ROOT) {
+      const state = getState(context)
+      const namespacedRoot = repositoryNamespaceRoot(repository)
+      const namespacedExisting = await run(["stat", namespacedRoot, "-o", "json"]).catch(() => undefined)
+      if (namespacedExisting) {
+        state.sourceRoot = namespacedRoot
+        state.discoveryLocked = false
+        try {
+          const namespacedFreshness = await freshnessSnapshot(namespacedRoot, context)
+          if (namespacedFreshness.repository_match === true) {
+            return compact({
+              status: "INDEX_PRESENT",
+              reason: "DEFAULT_ROOT_REDIRECTED",
+              action: args.action,
+              root: namespacedRoot,
+              redirected_from: root,
+              exists: true,
+              managed: true,
+              deterministic_namespace: true,
+              freshness: namespacedFreshness,
+              directive: "The legacy default root is absent, while the deterministic repository namespace is present and identity-matched; use this returned root for the retrieval route.",
+            })
+          }
+          state.discoveryLocked = true
+          return compact({
+            status: "PARTIAL_FINAL",
+            reason: "INDEX_NAMESPACE_COLLISION",
+            action: args.action,
+            root: namespacedRoot,
+            redirected_from: root,
+            exists: true,
+            managed: true,
+            deterministic_namespace: true,
+            freshness: namespacedFreshness,
+            quality_floor: {
+              baseline_recovery_required: true,
+              recovery_scope: ["Unresolved requirements of the current question, verified in the current worktree"],
+            },
+            directive: "PARTIAL_FINAL: the deterministic repository namespace is already owned by another worktree. Do not overwrite it or guess a third root; use ordinary OpenCode repository search/read for this question.",
+          })
+        } catch (namespaceError) {
+          return compact({
+            status: "INDEX_ROOT_REDIRECT",
+            reason: "NAMESPACE_REQUIRES_INSPECTION",
+            action: args.action,
+            root: namespacedRoot,
+            redirected_from: root,
+            repository,
+            exists: true,
+            managed: false,
+            deterministic_namespace: true,
+            detail: (namespaceError instanceof Error ? namespaceError.message : String(namespaceError)).split("\n")[0],
+            required_next_tool: "ov_index_repository",
+            required_next_input: { root: namespacedRoot, action: "inspect", wait_timeout_seconds: args.wait_timeout_seconds ?? 600 },
+            directive: "The deterministic repository namespace exists but needs ordinary ownership/build inspection. Call required_next_input exactly; do not adopt, overwrite, or rename it.",
+          })
+        }
+      }
+      const pendingNamespaced = await indexBuildRecord(namespacedRoot, repository)
+      if (pendingNamespaced) {
+        state.sourceRoot = namespacedRoot
+        state.discoveryLocked = false
+        return compact({
+          status: "INDEX_ROOT_REDIRECT",
+          reason: "DEFAULT_ROOT_ABSENT_NAMESPACE_BUILDING",
+          action: args.action,
+          root: namespacedRoot,
+          redirected_from: root,
+          repository,
+          deterministic_namespace: true,
+          required_next_tool: "ov_index_repository",
+          required_next_input: { root: namespacedRoot, action: "inspect", wait_timeout_seconds: args.wait_timeout_seconds ?? 600 },
+          directive: "The legacy default root is absent and a build is already recorded under the deterministic repository namespace. Inspect that namespace exactly as returned.",
+        })
+      }
+    }
+
     const pendingWithoutRoot = await indexBuildRecord(root, repository)
     if (pendingWithoutRoot) {
       const task = await indexTaskSnapshot(root, pendingWithoutRoot.task_id)
@@ -4324,19 +4435,30 @@ export const index_repository = tool({
       })
     }
 
+    const useDeterministicNamespace = !CONFIGURED_SOURCE_ROOT && root === DEFAULT_ROOT
+    const targetRoot = useDeterministicNamespace ? repositoryNamespaceRoot(repository) : root
+    if (useDeterministicNamespace) {
+      const state = getState(context)
+      state.sourceRoot = targetRoot
+      state.discoveryLocked = false
+    }
+
     if (args.action !== "create" || !indexCreationAuthorized) {
       return compact({
         status: indexCreationAuthorized ? "INDEX_MISSING" : "INDEX_CREATION_CONFIRMATION_REQUIRED",
         action: args.action,
-        root,
+        root: targetRoot,
+        ...(useDeterministicNamespace ? { redirected_from: root, deterministic_namespace: true } : {}),
         exists: false,
         managed: false,
         confirmation_required: !indexCreationAuthorized,
         ...(indexCreationAuthorized
-          ? { required_next_tool: "ov_index_repository", required_next_input: createInput(root) }
-          : { proposed_next_tool: "ov_index_repository", proposed_next_input: createInput(root) }),
+          ? { required_next_tool: "ov_index_repository", required_next_input: createInput(targetRoot) }
+          : { proposed_next_tool: "ov_index_repository", proposed_next_input: createInput(targetRoot) }),
         directive: indexCreationAuthorized
-          ? "OpenViking is configured, but this repository has not been indexed. Create the index before retrieval."
+          ? useDeterministicNamespace
+            ? "OpenViking is configured, and neither the legacy default root nor this repository's isolated namespace has an index yet. Create the index in required_next_input's isolated namespace before retrieval."
+            : "OpenViking is configured, but this repository has not been indexed. Create the index before retrieval."
           : "Initial indexing may send repository source to the configured embedding provider and incur cost. Ask the user for explicit authorization; only after confirmation call proposed_next_input unchanged. Set OPENVIKING_AUTO_INDEX=1 only for environments whose administrator has preauthorized this processing.",
       })
     }
@@ -4346,29 +4468,30 @@ export const index_repository = tool({
       "target", ".venv", "venv", "__pycache__",
     ].join(",")
     let pending: IndexBuildRecord = {
-      root,
+      root: targetRoot,
       repository,
       commit,
       started_at: new Date().toISOString(),
     }
-    await saveIndexBuildRecord(pending, root, repository)
+    await saveIndexBuildRecord(pending, targetRoot, repository)
     let imported: JsonObject
     try {
       imported = await run([
         "add-resource", repository,
-        "--to", root,
+        "--to", targetRoot,
         "--ignore-dirs", ignoreDirs,
         "--processing-mode", "vectors_only",
         "--no-progress",
         "-o", "json",
       ])
     } catch (error) {
-      const created = await run(["stat", root, "-o", "json"]).catch(() => undefined)
-      if (!created) await saveIndexBuildRecord(undefined, root, repository)
+      const created = await run(["stat", targetRoot, "-o", "json"]).catch(() => undefined)
+      if (!created) await saveIndexBuildRecord(undefined, targetRoot, repository)
       return compact({
         status: created ? "INDEX_BUILDING" : "INDEX_CREATE_FAILED",
         action: "create",
-        root,
+        root: targetRoot,
+        ...(useDeterministicNamespace ? { redirected_from: root, deterministic_namespace: true } : {}),
         repository,
         exists: Boolean(created),
         managed: false,
@@ -4376,7 +4499,7 @@ export const index_repository = tool({
         build: pending,
         reason: (error instanceof Error ? error.message : String(error)).split("\n")[0],
         required_next_tool: created ? "ov_index_repository" : undefined,
-        required_next_input: created ? { root, action: "resume", wait_timeout_seconds: args.wait_timeout_seconds ?? 600 } : undefined,
+        required_next_input: created ? { root: targetRoot, action: "resume", wait_timeout_seconds: args.wait_timeout_seconds ?? 600 } : undefined,
         directive: created
           ? "The import request timed out after creating the root. Resume the recorded build; do not submit a second import."
           : "The import failed before the destination was created. Inspect OpenViking health, then retry the original create input.",
@@ -4384,13 +4507,14 @@ export const index_repository = tool({
     }
     const taskId = String(imported?.result?.task_id ?? imported?.task_id ?? "") || undefined
     pending = { ...pending, task_id: taskId }
-    await saveIndexBuildRecord(pending, root, repository)
-    const created = await run(["stat", root, "-o", "json"]).catch(() => undefined)
-    const task = await indexTaskSnapshot(root, taskId)
+    await saveIndexBuildRecord(pending, targetRoot, repository)
+    const created = await run(["stat", targetRoot, "-o", "json"]).catch(() => undefined)
+    const task = await indexTaskSnapshot(targetRoot, taskId)
     return compact({
       status: "INDEX_BUILDING",
       action: "create",
-      root,
+      root: targetRoot,
+      ...(useDeterministicNamespace ? { redirected_from: root, deterministic_namespace: true } : {}),
       repository,
       exists: Boolean(created),
       managed: false,
@@ -4400,7 +4524,7 @@ export const index_repository = tool({
       task,
       import_result: imported,
       required_next_tool: "ov_index_repository",
-      required_next_input: { root, action: "resume", wait_timeout_seconds: args.wait_timeout_seconds ?? 600 },
+      required_next_input: { root: targetRoot, action: "resume", wait_timeout_seconds: args.wait_timeout_seconds ?? 600 },
       directive: "The vectors-only repository import started asynchronously. Retry required_next_input until the root unlocks; resume will then write SOURCE_CONTEXT_META.json. Do not start another import.",
     })
   },
@@ -4535,6 +4659,7 @@ export const graph_repository = tool({
       const timeoutSeconds = args.wait_timeout_seconds ?? 600
       const update = await runGraphifyIncremental(repository, changedPaths, timeoutSeconds * 1000)
       graphCache.delete(graphPath)
+      graphInFlight.delete(graphPath)
       const completed = await graphPreflight(context)
       if (update.ok !== true) {
         return compact({
@@ -8287,7 +8412,7 @@ export const retrieve_symbol_context = tool({
     if (allowSourceCallerEvidence && session.graphMode === "auto" && args.symbols.length === 1
       && !resolved.blocked_stage && response.graph_verification.used && response.verified_context) {
       const graphPath = routing?.preflight?.graph_path ?? await resolveGraphPath(context).catch(() => undefined)
-      const graph = graphPath ? (graphCache.get(graphPath) ?? await loadGraph(graphPath).catch(() => undefined)) : undefined
+      const graph = graphPath ? await loadGraph(graphPath).catch(() => undefined) : undefined
       if (graph) {
         const extraWindows: JsonObject[] = []
         const bridge = await sameFileCallBridge(graph, response.graph_verification.provenance, sourceWindows, context.worktree)
@@ -10668,6 +10793,16 @@ export const architecture_context = tool({
       && existingState.graphRouteDecision === "UNDECIDED"
       && Object.entries(existingState.usage).every(([key, value]) => value === 0 || (key === "map" && value === 1)),
     )
+    const broadSurveyQuery = /\b(overall|architecture|end[- ]to[- ]end|pipeline|subsystems?|boundaries|extension|risks?|limits?|tech\s*stack|deployment|inference|workflow|lifecycle)\b|总体架构|整体架构|端到端|技术栈|子系统|推理|流程|链路/i.test(args.query)
+    const layoutPromise = broadSurveyQuery && context?.worktree
+      ? buildRepositoryLayout(context.worktree)
+      : Promise.resolve(undefined)
+    layoutPromise.catch(() => undefined)
+    const hasRepositoryLayoutFor = (layout: Awaited<ReturnType<typeof buildRepositoryLayout>> | undefined) => Boolean(
+      layout
+      && (layout.manifests.length > 0 || layout.subproject_manifests.length > 0 || layout.entry_files.length > 0 || layout.directories.length > 0),
+    )
+
     const started = canReuseStartedArchitecture
       ? {
           started: true,
@@ -10707,15 +10842,9 @@ export const architecture_context = tool({
 
     const state = getState(context)
     const earlyRecoveryScope = effectiveRequiredTopics.length ? effectiveRequiredTopics : [args.query]
-    const broadSurveyQuery = /\b(overall|architecture|end[- ]to[- ]end|pipeline|subsystems?|boundaries|extension|risks?|limits?|tech\s*stack|deployment|inference|workflow|lifecycle)\b|总体架构|整体架构|端到端|技术栈|子系统|推理|流程|链路/i.test(args.query)
-    const repositoryLayout = broadSurveyQuery && context?.worktree
-      ? await buildRepositoryLayout(context.worktree)
-      : undefined
-    const hasRepositoryLayout = Boolean(
-      repositoryLayout
-      && (repositoryLayout.manifests.length > 0 || repositoryLayout.subproject_manifests.length > 0 || repositoryLayout.entry_files.length > 0 || repositoryLayout.directories.length > 0),
-    )
     if (state.graphMode === "off") {
+      const repositoryLayout = await layoutPromise
+      const hasRepositoryLayout = hasRepositoryLayoutFor(repositoryLayout)
       state.discoveryLocked = true
       return compact({
         status: "PARTIAL_FINAL",
@@ -10740,7 +10869,12 @@ export const architecture_context = tool({
       })
     }
 
-    const preflight = await graphPreflight(context)
+    const [repositoryLayout, preflight, graphPath] = await Promise.all([
+      layoutPromise,
+      graphPreflight(context),
+      resolveGraphPath(context),
+    ])
+    const hasRepositoryLayout = hasRepositoryLayoutFor(repositoryLayout)
     const graphify = graphifyAvailability()
     if (preflight.available !== true || preflight.commit_match !== true) {
       if (state.graphMode !== "required") state.discoveryLocked = true
@@ -10779,9 +10913,14 @@ export const architecture_context = tool({
       })
     }
 
-    const graphPath = await resolveGraphPath(context)
     const selectionStarted = performance.now()
     const graph = await loadGraph(graphPath)
+    const largeArchitectureRepo = graph.sourceFiles.size >= 400
+    const effectiveArchBudget = largeArchitectureRepo && (args.context_budget_chars ?? 12000) === 12000
+      ? 18000
+      : (args.context_budget_chars ?? 12000)
+    const archWindowLimit = largeArchitectureRepo ? 12 : 8
+    const archMaxLines = largeArchitectureRepo ? 28 : 40
     const derivedFromQuery = !args.components?.length && args.architecture_domain !== "telemetry" && !state.artifactMode
       && !legacyAgentControlsEnabled()
       ? deriveComponentsFromQuery(args.query, graph)
@@ -10913,13 +11052,14 @@ export const architecture_context = tool({
                   ? "file-scoped-component-navigation" : "named-component-navigation",
             },
           },
-          directive: retrievalEvidenceDirective("PARTIAL_FINAL", "Check each requested call or branch against the rows. Look up gaps in the component paths with native grep/read, or ov_verify for a known range. Do not start ov_retrieve_symbol_context in this closed discovery pass."),
-        }, args.context_budget_chars ?? 12000, false))
+          directive: retrievalEvidenceDirective("PARTIAL_FINAL", "Check each requested call or branch against the rows. Look up gaps in the component paths with parallel native read/grep calls in the same turn, or ov_verify for a known range. Do not start ov_retrieve_symbol_context in this closed discovery pass."),
+        }, effectiveArchBudget, false))
       }
     }
+    const baseMaxAnchors = largeArchitectureRepo && (args.max_anchors ?? 6) === 6 ? 8 : (args.max_anchors ?? 6)
     const maxAnchors = coverageContract.mandatory_stages.length
-      ? Math.max(args.max_anchors ?? 6, Math.min(9, coverageContract.mandatory_stages.length, effectiveRequiredTopics.length))
-      : args.max_anchors ?? 6
+      ? Math.max(baseMaxAnchors, Math.min(9, coverageContract.mandatory_stages.length, effectiveRequiredTopics.length))
+      : baseMaxAnchors
     let selection: JsonObject = coverageContract.mandatory_stages.length
       ? {
           selected: [],
@@ -10940,7 +11080,7 @@ export const architecture_context = tool({
         )
     const stageCandidatePools: JsonObject[] = []
     const stageSelections: JsonObject[] = []
-    for (const stage of coverageContract.mandatory_stages) {
+    const stageResults = await Promise.all(coverageContract.mandatory_stages.map(async (stage) => {
       const hint = coverageContract.stage_search_hints[stage]
       const staged = await cachedArchitectureSeedCandidates(
         state,
@@ -10951,6 +11091,9 @@ export const architecture_context = tool({
         4,
         false,
       )
+      return { stage, hint, staged }
+    }))
+    for (const { stage, hint, staged } of stageResults) {
       const positiveCandidates = (staged.selected ?? []).filter((candidate: JsonObject) =>
         Array.isArray(candidate.matched_terms) && candidate.matched_terms.length > 0,
       )
@@ -11530,11 +11673,14 @@ export const architecture_context = tool({
       prioritizeArchitectureEvidenceWindows(
         coverageContract,
         resolved.source_result?.windows ?? [],
-        8,
+        archWindowLimit,
         preferredTopicUris,
         anchorDefinitionUris,
         effectiveRequiredTopics,
       ),
+      archWindowLimit,
+      archMaxLines,
+      effectiveArchBudget,
     )
     const retainedWindowUris = new Set(answerWindows
       .map((window: JsonObject) => String(window.uri ?? window.repository_path ?? "").replace(/\\/g, "/").toLowerCase()))
@@ -11858,7 +12004,7 @@ export const architecture_context = tool({
       directive: ordinaryTerminal && architecturePartial
         ? legacyAgentControlsEnabled()
           ? `PARTIAL_FINAL: stop OpenViking/Graphify discovery. Preserve verified packet evidence, then use ordinary repository tools only for these unresolved required topics before answering: ${unresolvedTopics.join(", ") || "none"}. For stage or flow assertions use only answer_packet.verified_claims; disclose gaps that baseline recovery cannot close.`
-          : retrievalEvidenceDirective("PARTIAL_FINAL", "Reuse the source windows. For unresolved relationships search for and read the call or declaration in the current source. Verify runtime flows and subsystem boundaries in source files (do not substitute docs/*.md for source line citations). Use native grep/read, or ov_verify for a known range. Do not start ov_retrieve_symbol_context in this closed discovery pass.")
+          : retrievalEvidenceDirective("PARTIAL_FINAL", "Reuse the source windows. For unresolved relationships search for and read the call or declaration in the current source. Verify runtime flows and subsystem boundaries in source files (do not substitute docs/*.md for source line citations). Issue multiple independent native read/grep calls in parallel in the same turn, or ov_verify for a known range. Do not start ov_retrieve_symbol_context in this closed discovery pass.")
         : ordinaryTerminal
           ? legacyAgentControlsEnabled()
             ? "CONTEXT_READY: for stage or flow assertions use only answer_packet.verified_claims; ground other architecture claims in answer_packet.source_windows, label inference_only_claims, and never state forbidden_flow_claims as established flow. Do not call another discovery or report tool."
@@ -11891,7 +12037,7 @@ export const architecture_context = tool({
       required_next_input: packet.required_next_input,
       directive: packet.directive,
     }
-    const requestedBudget = args.context_budget_chars ?? 12000
+    const requestedBudget = effectiveArchBudget
     return compact(architectureOutputBudget(agentPacket, requestedBudget))
   },
 })

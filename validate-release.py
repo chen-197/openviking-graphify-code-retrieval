@@ -18,8 +18,9 @@ LEGACY_SKILL_ID = "openviking-code-map"
 SKILL_TEXT_MAX_CHARS = 12_000
 PRE_V458_RE = re.compile(r"v4\.(?:[0-4][0-9]|5[0-7])(?:\b|-dev)", re.IGNORECASE)
 UNIVERSAL_ROOT_FILES = {
+    "LICENSE",
     "README.md",
-    "RELEASE-NOTES-V5.3.5.zh-CN.md",
+    "RELEASE-NOTES-V5.3.7.zh-CN.md",
     "RELEASE-MANIFEST.json",
     "TECHNICAL-WHITEPAPER.zh-CN.md",
     "deploy-windows.ps1",
@@ -64,8 +65,9 @@ def main() -> int:
     assert re.search(rf"^name:\s*{re.escape(SKILL_ID)}\s*$", skill_text, re.MULTILINE)
     assert "Graphify" in skill_text and "OpenViking" in skill_text
     manifest = json.loads((universal / "RELEASE-MANIFEST.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "5.3.5"
+    assert manifest["version"] == "5.3.7"
     assert manifest["skill_id"] == SKILL_ID
+    assert manifest["license"] == "MIT"
     for relative, expected_hash in manifest["sha256"].items():
         assert sha256(universal / relative) == expected_hash, relative
     assert manifest["validation"]["five_repo_ab_full10"]["candidate_score"] == 44.0
@@ -94,6 +96,24 @@ def main() -> int:
     assert manifest["validation"]["v535_zero_err_variance"]["arch_all_min_ge_4"] is True
     assert manifest["validation"]["v535_zero_err_variance"]["input_tokens_delta_pct"] <= -15.0
     assert manifest["validation"]["v535_zero_err_variance"]["ov_call_components_filter_guard"] is True
+    assert manifest["validation"]["v536_namespace_fallback"]["offline_cases"] == 11
+    assert manifest["validation"]["v536_namespace_fallback"]["absent_default_root_redirect"] is True
+    assert manifest["validation"]["v536_namespace_fallback"]["default_create_in_isolated_namespace"] is True
+    assert manifest["validation"]["v536_namespace_fallback"]["missing_index_consent_preserved"] is True
+    assert manifest["validation"]["v536_namespace_fallback"]["namespace_collision_guarded"] is True
+    assert manifest["validation"]["v536_namespace_fallback"]["live_lumen_smoke_redirect"] is True
+    assert manifest["validation"]["v537_perf_and_density"]["offline_cases"] == 15
+    assert manifest["validation"]["v537_perf_and_density"]["http_ls_transport"] is True
+    assert manifest["validation"]["v537_perf_and_density"]["graph_cache_size_and_inflight"] is True
+    assert manifest["validation"]["v537_perf_and_density"]["ov_call_internal_parallel"] is True
+    assert manifest["validation"]["v537_perf_and_density"]["large_repo_arch_density_threshold"] == 400
+    assert manifest["validation"]["v537_perf_and_density"]["jiuwenswarm_arch_wall_delta_pct"] <= -40.0
+    assert manifest["validation"]["v537_perf_and_density"]["jiuwenswarm_arch_tokens_delta_pct"] <= -70.0
+    assert manifest["validation"]["v537_perf_and_density"]["skill_chars"] == 5044
+    assert manifest["validation"]["v537_full_ab_3arm"]["new_runs"] == 60
+    assert manifest["validation"]["v537_full_ab_3arm"]["preload_beats_native"] is True
+    assert manifest["validation"]["v537_full_ab_3arm"]["arch_aux_windows_60runs"] == 0
+    assert manifest["validation"]["v537_full_ab_3arm"]["upstream_failures_60runs"] == 0
     assert isinstance(manifest["validation"]["new_model_calls"], int)
     assert manifest["validation"]["new_model_calls"] >= 0
     assert manifest["historical_model_baseline"]["applies_to_v5_source_hashes"] is False
@@ -103,7 +123,9 @@ def main() -> int:
     release_paths.extend(path for path in target.rglob("*") if path.is_file())
     release_paths.extend(path for path in (universal / "runtime").iterdir() if path.is_file())
     for path in release_paths:
-        if not path.is_file() or path.suffix.lower() not in TEXT_SUFFIXES:
+        if not path.is_file():
+            continue
+        if path.suffix.lower() not in TEXT_SUFFIXES and path.name != "LICENSE" and path.parent.name != "runtime":
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
         assert not CREDENTIAL_RE.search(text), f"credential-like value in {path}"
@@ -175,6 +197,7 @@ def main() -> int:
         with zipfile.ZipFile(args.zip.resolve()) as archive:
             assert archive.testzip() is None
             names = archive.namelist()
+            assert "LICENSE" in names and len(names) == len({name.casefold() for name in names})
             assert len([name for name in names if name.endswith("/SKILL.md") or name == f"{SKILL_ID}/SKILL.md"]) == 1
             assert all(
                 "\\" not in name
@@ -185,7 +208,7 @@ def main() -> int:
             for name in names:
                 relative = PurePosixPath(name)
                 if relative.name.startswith("RELEASE-NOTES-"):
-                    assert relative.name == "RELEASE-NOTES-V5.3.5.zh-CN.md", f"prior release notes in archive: {name}"
+                    assert relative.name == "RELEASE-NOTES-V5.3.7.zh-CN.md", f"prior release notes in archive: {name}"
                 assert relative.parts[0] in {SKILL_ID, "runtime"} or (
                     len(relative.parts) == 1 and relative.name in UNIVERSAL_ROOT_FILES
                 ), name

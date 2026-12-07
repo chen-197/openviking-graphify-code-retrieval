@@ -1,11 +1,17 @@
 {
-  "version": "5.3.5",
-  "release_date": "2026-12-06",
+  "version": "5.3.7",
+  "release_date": "2026-12-07",
   "status": "release",
   "skill_id": "openviking-graphify-code-retrieval",
   "display_name_zh_cn": "OpenViking × Graphify 知识图谱驱动代码检索",
   "display_name_en": "OpenViking-Graphify Knowledge-Graph Code Retrieval",
   "sha256": {
+    "LICENSE": "0f3e609dd7db904b7f8ee46e4a63e7af47a1ab1b6e3070fc7b07d54fb38c7c3a",
+    "RELEASE-NOTES-V5.3.7.zh-CN.md": "42e5cc0351460e528cb4d487a8d6ee6d257eec330f5377094cc90c72f28362b4",
+    "TECHNICAL-WHITEPAPER.zh-CN.md": "2a8e1043069c6e0f9573d30259c145ff45a4d7c0071f01504167be20c75e3cac",
+    "deploy-linux.sh": "44a45da316d7a63ba387ade7718b9d805b35610c9400d714797297b5e6714952",
+    "deploy-windows.ps1": "62cc2dc4c110071cebcd930cd4081ee8c2dc2bd2a36cc3ea3c5c3d2e58fab480",
+    "openviking-graphify-code-retrieval/SKILL.md": "f842c5e0f1a98ffe59d5639e16ac2e05af89bf806edecf5c4d846499fc8710a8",
     "openviking-graphify-code-retrieval/references/budget-calibration.md": "554049a266bb832b946a68c900634b4b4b409445fe8860d32b279af6c1a95b5b",
     "openviking-graphify-code-retrieval/references/evidence-paging.md": "f502700a038c5a27d63aa103698e4ff85de6d111421e3e65d7cbc39395138845",
     "openviking-graphify-code-retrieval/references/language-support.md": "29d26e16f1c8bd7a56b06ed622b7b9618d9b56c0dbf6c3158031a511e8d5b26f",
@@ -27,17 +33,25 @@
     "openviking-graphify-code-retrieval/scripts/openviking-budget.ts": "f345f7e59762880471c8ea352131927842cf33068b20b47133e3c2ae1baabc11",
     "openviking-graphify-code-retrieval/scripts/ov-code-context.ps1": "22633ce8ff9d708f2b3561cf66c5f60f0f328941ace322b25b676f51dad67849",
     "openviking-graphify-code-retrieval/scripts/ov-code-context.sh": "4656bad51c88a51884e593bc7981941cbb898d7b758c1a01df87e42288a63096",
-    "openviking-graphify-code-retrieval/scripts/ov-read-transport.ts": "12aa4a113128f356a4911f15a1a0b040fb68d264582b82c93afc78ab9cf08621",
-    "openviking-graphify-code-retrieval/scripts/ov.ts": "bf67e83820f8723cf8a44978c6d2e47e91543d05fe248519914e3fc53d181b70",
+    "openviking-graphify-code-retrieval/scripts/ov-read-transport.ts": "35f80d18441e829cfaff6154f301fe5191e1b96080528fdb7e09090f9ed69ce8",
+    "openviking-graphify-code-retrieval/scripts/ov.ts": "d62d26131288afbca9e005261e417be9bcf6b8dba019d8632cdd4fe8dcedc2a9",
     "openviking-graphify-code-retrieval/scripts/python_ast_map.py": "7aa26de4cfabed461aef8f409a8c38668fcd52a006f0842aa21541735eba8ce1",
     "openviking-graphify-code-retrieval/scripts/query-shape.ts": "76f066ce6380c67f70d468ba332e05de4e549afeea57be274f867d1ada3cd1d4",
     "openviking-graphify-code-retrieval/scripts/structural_map.py": "ea6a4bbed5a86c665d3cda73767ed698034a6200f1a984ee60cab88e2a67dc34",
     "openviking-graphify-code-retrieval/scripts/uninstall-opencode-tools.ps1": "20c4d251ae5700bfcedff00e4243c46d0562e38725e1d71cacf35689dc2a7a94",
     "openviking-graphify-code-retrieval/scripts/uninstall-opencode-tools.sh": "da2bba87886ee37fe7b0b6c699838b7ffa0ffd447b35827b432aee9af1362ecd",
-    "openviking-graphify-code-retrieval/SKILL.md": "c2bb06f5b4cc9d9bd232cec3fc97ecff1624788fa7ef58d8da8f15178daa8dbb",
-    "RELEASE-NOTES-V5.3.5.zh-CN.md": "4555a2d501d49824a3f15dbe8f7f3bb93de0b7141d96b9c747fcd1c98f0dadf8",
-    "TECHNICAL-WHITEPAPER.zh-CN.md": "83223f4450732bb4c08a03d2f19905c4c1c7791b76834058ec18f6f84ff9dbad",
-    "runtime/opencode-openviking.ps1": "7260da37dd8013175155f0df8c3bb1d86cc76291e36705d60b5bb6a944ce2434"
+    "runtime/opencode-openviking": "0c22e84f8382648216971bdf88c854fd949217a16f5975d36e0468120e797b3d",
+    "runtime/opencode-openviking.ps1": "7260da37dd8013175155f0df8c3bb1d86cc76291e36705d60b5bb6a944ce2434",
+    "runtime/openviking-code-keepalive": "aac71899ff87453fedfe0395df8e6eee18911da7ab8b8d4e9e337b5731e7df4e",
+    "runtime/openviking-code-runtime": "bedb35047a82c226cb631b9168d1e29a4707e713db3ae497322f4a0e42c86cf9",
+    "runtime/openviking-code-runtime.ps1": "ed85aa7b289e64467abe0e7a5f2e97ab781a47ec9733e2a0b08b57a8b83964cf",
+    "runtime/openviking-ready": "ea50cc49eff628ee577398ab7f9f3b4d1912b819542cbdf2557bb659d86f3872",
+    "runtime/openviking-ready.ps1": "faefcf37526ce170fe04362111c60937124ce180be49c3d68f920570b9648013",
+    "uninstall-linux.sh": "7bb7fbceb908a7c1fc98950865781dcd2e5068b9024ec0722915ec9a60fb3195",
+    "uninstall-windows.ps1": "32494f8580117bccc756fbb2870eb94900f2b212fe50f47dbbe7a7fcaf18a2f7",
+    "validate-release.py": "49e8925c727322db9b025502013d0b2c9d2516d5e4e72504af1e55ce5625279a",
+    "verify-linux-deployment.sh": "b37b1b1763cd31ec45b6816e55feeab3f933a822bd04b333f9d1535456be6c2b",
+    "verify-windows-deployment.ps1": "37ce3d56778fd079ca6817964204d4141ad697800840a9d70aebf11a43c7dc4a"
   },
   "validation": {
     "unit_arch_query_and_gap_closure": "pass:6/6",
@@ -92,8 +106,8 @@
       "structural_ast_hybrid_ms": 138.1,
       "structural_lexical_fallback_ms": 112.3
     },
-    "new_model_calls": 231,
-    "new_model_calls_scope": "v5.3.0 (22) + synchronized v5.3.1 A/B (20) + v5.3.2 convergence (10) + v5.3.2 repeat3 (40) + v5.3.3 arch purity (30) + v5.3.3 rich-fix (3) + v5.3.4-rc.1 targeted (9) + v5.3.4-rc.2 full10 (30 + 1 rerun) + v5.3.5-rc.1 (15) + rc.2 (15) + rc.3 (6) + rc.4 full10 (30)",
+    "new_model_calls": 307,
+    "new_model_calls_scope": "v5.3.0 (22) + synchronized v5.3.1 A/B (20) + v5.3.2 convergence (10) + v5.3.2 repeat3 (40) + v5.3.3 arch purity (30) + v5.3.3 rich-fix (3) + v5.3.4-rc.1 targeted (9) + v5.3.4-rc.2 full10 (30 + 1 rerun) + v5.3.5-rc.1 (15) + rc.2 (15) + rc.3 (6) + rc.4 full10 (30) + v5.3.7 instructions preload (12) + v5.3.7 arch-density (4) + v5.3.7 full10 3-arm (60)",
     "v532_convergence": {
       "offline_cases": 7,
       "tasks": 10,
@@ -183,12 +197,66 @@
       "wall_delta_pct": 3.8,
       "ov_call_errors_30runs_rc4": 1,
       "ov_call_components_filter_guard": true
+    },
+    "v536_namespace_fallback": {
+      "offline_cases": 11,
+      "absent_default_root_redirect": true,
+      "default_create_in_isolated_namespace": true,
+      "missing_index_consent_preserved": true,
+      "namespace_collision_guarded": true,
+      "live_lumen_smoke_redirect": true,
+      "live_lumen_server": "http://127.0.0.1:1938",
+      "live_lumen_root": "viking://resources/code-sources/lumen-366f1f9667c9"
+    },
+    "v537_perf_and_density": {
+      "offline_cases": 15,
+      "http_ls_transport": true,
+      "graph_cache_size_and_inflight": true,
+      "ov_call_internal_parallel": true,
+      "large_repo_arch_density_threshold": 400,
+      "large_repo_arch_budget_chars": 18000,
+      "large_repo_arch_max_windows": 12,
+      "large_repo_arch_max_lines": 28,
+      "large_repo_max_anchors": 8,
+      "jiuwenswarm_load_graph_cold_ms": 935.65,
+      "jiuwenswarm_load_graph_warm_ms": 0.264,
+      "lumen_arch_ov_cli_spawns": 0,
+      "jiuwenswarm_arch_wall_baseline_ms": 106286,
+      "jiuwenswarm_arch_wall_candidate_ms": 60264,
+      "jiuwenswarm_arch_wall_delta_pct": -43.3,
+      "jiuwenswarm_arch_requests_baseline": 32,
+      "jiuwenswarm_arch_requests_candidate": 16,
+      "jiuwenswarm_arch_tokens_baseline": 1991642,
+      "jiuwenswarm_arch_tokens_candidate": 540847,
+      "jiuwenswarm_arch_tokens_delta_pct": -72.8,
+      "instructions_preload_tilde_verified": true,
+      "skill_chars": 5044
+    },
+    "v537_full_ab_3arm": {
+      "tasks": 10,
+      "replicates": 3,
+      "new_runs": 60,
+      "blind_pool_answers": 90,
+      "blind_native_mean": 42.0,
+      "blind_ondemand_mean": 41.67,
+      "blind_preload_mean": 42.83,
+      "preload_beats_native": true,
+      "local_native_mean": 18.67,
+      "local_ondemand_mean": 19.0,
+      "local_preload_mean": 19.67,
+      "arch_ondemand_tokens_delta_pct": -19.6,
+      "ondemand_tokens_delta_pct": -12.8,
+      "ondemand_range": 1.5,
+      "preload_skill_body_in_req1": "30/30",
+      "preload_skill_calls_mean": 0.2,
+      "arch_aux_windows_60runs": 0,
+      "upstream_failures_60runs": 0
     }
   },
   "previous_release": {
-    "version": "5.3.4",
-    "archive": "dist/openviking-graphify-code-retrieval-v5.3.4.zip",
-    "archive_sha256": "def86501e471d6d8e9f1664b6541691f07d7bc95c5f5e4f3a96232ea6c2d8f47"
+    "version": "5.3.6",
+    "archive": "dist/openviking-graphify-code-retrieval-v5.3.6.zip",
+    "archive_sha256": "599e2b2cc221c939102e149b9308049a5b8b4a5cbb42574558eeac21bffd38c9"
   },
   "historical_model_baseline": {
     "version": "v4.59",
@@ -196,9 +264,10 @@
     "skill_sha256": "0045884d530c6175fbbcdc4a26bee8c585f6c78e8dd02fd2bb95cf924ea4d47f",
     "applies_to_v5_source_hashes": false
   },
+  "license": "MIT",
   "packaging": {
-    "source_archive_sha256": "8a04a1d80973ed9e07c7d86779af2bc1d63d3362d10897458c9854ee53592593",
-    "skill_payload": "unchanged from the v5.3.5 release archive",
-    "windows_launcher": "restored vendor-neutral launcher from the v5.2.1 release archive"
+    "source_archive_sha256": "1049b7bb88dc4aadce35463482bf6edea6475a39d97545f60644a4ccc9656fa6",
+    "skill_payload": "byte-identical to the v5.3.7 development tag",
+    "windows_launcher": "portable launcher retained from the public v5.3.5 release"
   }
 }

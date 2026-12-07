@@ -19,6 +19,9 @@ export function mapReadCommand(command: string[]): ReadRequest | undefined {
     return { method: "POST", endpoint: "/api/v1/search/grep",
       body: { uri: command[3], pattern: argument, case_insensitive: false, node_limit: Number(command[5]) } }
   }
+  if (operation === "ls" && command.length === 4 && argument?.startsWith("viking://")) {
+    return { method: "GET", endpoint: "/api/v1/fs/ls", query: { uri: argument, node_limit: "256" } }
+  }
   const fileLevel = command.length === 12 && command[8] === "--level" && command[9] === "2"
   if (operation === "find" && (command.length === 10 || fileLevel) && !argument.startsWith("-")
     && command[2] === "--context-type" && command[3] === "resource"
@@ -27,7 +30,7 @@ export function mapReadCommand(command: string[]): ReadRequest | undefined {
       body: { query: argument, context_type: ["resource"], target_uri: command[5], limit: Number(command[7]),
         ...(fileLevel ? { level: [2] } : {}) } }
   }
-  // In particular: ls defaults, task operations, writes/imports and any unknown
+  // In particular: task operations, writes/imports and any unknown
   // flags remain with the CLI until their semantics have been verified.
   return undefined
 }
