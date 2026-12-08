@@ -1,8 +1,8 @@
 # OpenViking × Graphify 知识图谱增强代码检索
 
-当前发布版为 **v5.3.7**，适用于 OpenCode。SKILL 用 Graphify 缩小符号、调用关系和架构入口的查找范围，再用 OpenViking 或工作树源码核对，返回带路径和行号的证据。精确文件或行号查询可直接读取源码。回答形式由任务决定，报告为可选产物。
+当前发布版为 **v5.4.4**，适用于 OpenCode。SKILL 用 Graphify 缩小符号、调用关系和架构入口的查找范围，再用 OpenViking 或工作树源码核对，返回带路径和行号的证据。精确文件或行号查询可直接读取源码。回答形式由任务决定，报告为可选产物。
 
-[下载 ZIP](dist/openviking-graphify-code-retrieval-v5.3.7.zip) · [SHA-256](dist/SHA256SUMS) · [发布说明](RELEASE-NOTES-V5.3.7.zh-CN.md) · [技术白皮书](TECHNICAL-WHITEPAPER.zh-CN.md)
+[下载 ZIP](dist/openviking-graphify-code-retrieval-v5.4.4.zip) · [SHA-256](dist/SHA256SUMS) · [发布说明](RELEASE-NOTES-V5.4.4.zh-CN.md) · [技术白皮书](TECHNICAL-WHITEPAPER.zh-CN.md)
 
 ## 在已配置的 OpenCode 中安装
 
@@ -28,11 +28,12 @@ opencode debug skill
 
 可以在目标仓库中提问，例如「定位请求进入后调用哪个处理器，给出入口、调用位置和关键实现的文件与行号」。OpenViking 缺失时会给出设置错误。Graphify 未安装、图谱缺失或过期时会回落到无图检索。目标仓库可以先没有原生源码索引，首次创建索引和向仓库写入图谱各自遵循授权约定。[SKILL 入口](openviking-graphify-code-retrieval/SKILL.md)
 
-## v5.3.7 变更
+## v5.4.4 变更
 
-- OpenViking 的 `ls` 可走 HTTP，减少本地 CLI 子进程。图谱缓存复用并发请求，独立的检索准备阶段可并行执行。
-- 按仓库隔离源码索引命名空间。大型仓库在默认预算下可在架构检索的首轮交付更多跨文件证据。
-- 五仓盲评中，按需加载版的平均输入 Token 比无 SKILL 低 12.8%。可选预加载版的平均事实分为 42.83 / 46，无 SKILL 为 42.00 / 46。两种模式在全量样本上的平均耗时仍高于无 SKILL。[测量范围与限制](TECHNICAL-WHITEPAPER.zh-CN.md)
+- 架构检索在已有图谱中提取长文件的核心方法及其行号，帮助 Agent 决定下一步读哪里。
+- 长委托函数可返回头尾两段源码，并明确标注中间待补读区间。单项 `ov_verify` 最多读取 220 行。
+- 工作区的少量源码变更满足覆盖条件时，检索用当前磁盘内容读取变更文件，并使用未改动区间的图谱线索。
+- 五仓三轮盲评中，按需加载和预加载的平均事实得分分别为 43.33 和 42.67（满分 46），无 SKILL 为 42.00。输入 Token 分别减少 49.6% 和 53.5%。全量源码锚点覆盖仍低于无 SKILL。[评测口径](TECHNICAL-WHITEPAPER.zh-CN.md)
 
 ### 可选预加载
 
@@ -55,7 +56,7 @@ opencode debug skill
 在本仓库根目录运行以下离线检查。Linux 可按系统环境把 `python` 换为 `python3`。
 
 ```text
-python validate-release.py --skill-source openviking-graphify-code-retrieval --universal . --zip dist/openviking-graphify-code-retrieval-v5.3.7.zip
+python validate-release.py --skill-source openviking-graphify-code-retrieval --universal . --zip dist/openviking-graphify-code-retrieval-v5.4.4.zip
 ```
 
 ## 许可

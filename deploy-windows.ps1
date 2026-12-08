@@ -10,11 +10,15 @@ param(
     [string]$OpenVikingVlmApiBase = "",
     [ValidateSet("en", "zh-CN")][string]$OpenVikingLanguage = "zh-CN",
     [string]$OpenVikingProxyUrl = "",
-    [string]$SkillSource = (Join-Path $PSScriptRoot "openviking-graphify-code-retrieval")
+    [string]$SkillSource = ""
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+$scriptRoot = if ($PSScriptRoot) { $PSScriptRoot } elseif ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { (Get-Location).Path }
+if (-not $SkillSource) {
+    $SkillSource = Join-Path $scriptRoot "openviking-graphify-code-retrieval"
+}
 
 function Write-Utf8NoBom([string]$Path, [string]$Content) {
     [IO.File]::WriteAllText($Path, $Content, [Text.UTF8Encoding]::new($false))
@@ -135,8 +139,8 @@ if ($env:OPENVIKING_ARK_API_KEY) {
 & $ov language $OpenVikingLanguage | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Unable to initialize the OpenViking display language." }
 
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot "runtime\openviking-ready.ps1") -Destination (Join-Path $localBin "openviking-ready.ps1") -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot "runtime\opencode-openviking.ps1") -Destination (Join-Path $localBin "opencode-openviking.ps1") -Force
+Copy-Item -LiteralPath (Join-Path $scriptRoot "runtime\openviking-ready.ps1") -Destination (Join-Path $localBin "openviking-ready.ps1") -Force
+Copy-Item -LiteralPath (Join-Path $scriptRoot "runtime\opencode-openviking.ps1") -Destination (Join-Path $localBin "opencode-openviking.ps1") -Force
 
 $providerConfigured = Test-Path -LiteralPath $ovConfigPath -PathType Leaf
 if ($providerConfigured) {

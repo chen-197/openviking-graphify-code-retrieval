@@ -16,9 +16,28 @@ echo "opencode_config=pass"
 timeout 60 "$HOME/.local/bin/opencode-openviking" debug skill \
   | python3 -c 'import json,sys; d=json.load(sys.stdin); n=[x.get("name") for x in d]; assert "openviking-graphify-code-retrieval" in n; print("skill_load=pass")'
 
-params='{"task":"architecture","profile":"compact","graph_mode":"off","routing_objective":"balanced","startup_mode":"fast","required_topics":["deployment"],"required_inventories":[],"root":"viking://resources/code-source"}'
-timeout 60 "$HOME/.local/bin/opencode-openviking" debug agent build --tool ov_begin --params "$params" \
-  | python3 -c '
+OPENVIKING_TOOL_PROFILE="${OPENVIKING_TOOL_PROFILE:-auto}"
+resolved_profile="$OPENVIKING_TOOL_PROFILE"
+if [[ "$resolved_profile" == "auto" ]]; then
+  ov_tool_file="$HOME/.config/opencode/tools/ov.ts"
+  if [[ -f "$ov_tool_file" ]] && grep -Eq "lazy-tool-runtime|opencode-lazy-tools" "$ov_tool_file"; then
+    resolved_profile="lazy"
+  else
+    resolved_profile="retrieval"
+  fi
+fi
+echo "tool_profile=$resolved_profile"
+
+begin_input='{"task":"architecture","profile":"compact","graph_mode":"off","routing_objective":"balanced","startup_mode":"fast","artifact_mode":false,"required_topics":["deployment"],"required_inventories":[],"root":"viking://resources/code-source"}'
+if [[ "$resolved_profile" == "lazy" ]]; then
+  lazy_params="{\"operation\":\"ov_begin\",\"input\":$begin_input}"
+  tool_output=$(timeout 60 "$HOME/.local/bin/opencode-openviking" debug agent build --tool ov_call --params "$lazy_params")
+  pass_label="opencode_ov_call=pass"
+else
+  tool_output=$(timeout 60 "$HOME/.local/bin/opencode-openviking" debug agent build --tool ov_begin --params "$begin_input")
+  pass_label="opencode_ov_begin=pass"
+fi
+python3 -c '
 import json, sys
 outer = json.load(sys.stdin)
 result = json.loads(outer["result"]["output"])
@@ -26,7 +45,7 @@ parts = {item["name"]: item for item in result["startup"]["parts"]}
 assert result["started"] is True
 assert parts["status"]["ok"] is True
 assert parts["map"]["ok"] is True
-print("opencode_ov_begin=pass")
-'
+print(sys.argv[1])
+' "$pass_label" <<<"$tool_output"
 
 echo "DEPLOYMENT_VERIFIED"

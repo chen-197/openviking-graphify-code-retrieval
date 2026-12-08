@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$SkillSource = (Join-Path $PSScriptRoot ".."),
+    [string]$SkillSource = "",
     [string]$ConfigDir = $(
         if ($env:OPENCODE_CONFIG_DIR) { $env:OPENCODE_CONFIG_DIR }
         else { Join-Path $HOME ".config\opencode" }
@@ -12,6 +12,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$scriptRoot = if ($PSScriptRoot) { $PSScriptRoot } elseif ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { (Get-Location).Path }
+if (-not $SkillSource) {
+    $SkillSource = Join-Path $scriptRoot ".."
+}
 $auditEnabled = $EnableAuditTools -or $env:OPENVIKING_AUDIT_TOOLS -eq "1"
 if ($ToolProfile -notin @('retrieval','lazy')) { throw 'Unsupported OpenViking tool profile' }
 if ($ToolProfile -eq 'lazy' -and ($auditEnabled -or $env:OPENVIKING_AGENT_GUARDS -eq '1')) {

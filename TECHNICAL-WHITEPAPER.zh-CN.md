@@ -1,14 +1,22 @@
 # OpenViking × Graphify 知识图谱驱动代码检索 SKILL 技术白皮书
 
-> **版本**：`v5.3.7 universal` · **正式 ID**：`openviking-graphify-code-retrieval` · **支持平台**：Windows / Linux
-> **数据口径**：`v5.3.7` 保持 `SKILL.md` `5,044` 字符甜点区正文不变，合入 `ls` HTTP 直连、`(mtimeMs, size)` + 并发去重图谱缓存、`ov_call` 内部阶段并行化及大仓（`>= 400` 文件）首跳密度扩容，已完成 **`v5.3.7` 全量五仓 10 题 × 3 轮三臂同池盲评**（共 60 次新 SKILL 运行：`30` 次 `ondemand` + `30` 次 `preload`，与 30 次 `Native` 基线进入同一 `C1..C9` 90 份盲评池），`preload` 盲评均值 **`42.83 / 46 (93.12%)`** 反超 `Native`（`42.00 / 46`），`ondemand` 实现极差仅 `1.5` 与 `Arch-5` Tokens **`-19.6%`**，全部 60 次新运行 `arch_aux_windows = 0`、`upstream_failures = 0`；另有 `15/15` 离线单测与 `v5.3.6` 隔离命名空间验证；早先 `v5.3.5`、`v5.3.0` 与 `v4.59` 微基准单独标明，不混淆口径。
+> **版本**：`v5.4.4 universal` · **正式 ID**：`openviking-graphify-code-retrieval` · **支持平台**：Windows / Linux
+> **数据口径**：`v5.4.4` 在 `v5.4.3` 基础上落地 P0 零 I/O 长文件核心方法大纲 `buildArchitectureFileOutlines`（覆盖 `ov_architecture_context` 主分支与早退组件分支、`returned_range` 并抑制 `*Options/*Dimensions/*Capture` 数据容器类）、P1a 长委托 65+35 头尾双窗 `computeDelegateHeadTailPlan` 与 `ov_verify` `220` 行上限、以及 P1b 脏工作区部分热覆盖 `partial_overlay`（**`49/49` 单测 PASS**；`18` 场定向回归 + 60 场全量三组盲评中 **`ondemand` `43.33/46`（`-49.6%` Tok、`Local-5` `19.50 > Native` 5 题全超）与 `preload` `42.67/46`（`36.06s -8.7%`、`-53.5%` Tok、`Arch-5` `24.33 > Native`）双双超越 `Native` (`42.00`)**，三轮分差由 `4.0` 敛至 **`0.5`**，**`0/60` `ov_call` 报错**；实机 `verify-windows-deployment.ps1` `DEPLOYMENT_VERIFIED`）；`v5.4.3`、`v5.4.2` 与前序各版均单独标明，不混淆口径。
 
 ## 核心亮点与实测一览
 
 | 验收维度 | 核心机制 | 实测指标 |
 |---|---|---|
-| **五仓 10 题 × 3 轮三臂盲评 (`v5.3.7`)** | HTTP 直连 + `(mtimeMs, size)` 缓存 + 内部并行 + 大仓首跳扩容 + `instructions` 可选预加载 | **`preload` 均分 `42.83 / 46 (93.12%) > Native 42.00`**（`Local-5` `19.67 > 18.67`、`30/30` 首请求注入、`24/30` 零 `skill()`）；**`ondemand` 极差 `1.5`**、总 Token **`-12.8%`**（`Arch-5` **`-19.6%`**）、调用 **`-17.5%`**；`60/60` `arch_aux_windows = 0` |
-| **AC-01 语义模糊检索** | `ov_retrieve_concept_context` 一步语义发现与概念页缓存 | 双臂召回与精确率 **`24 / 24 (100%, 0 幻觉)`**；总 Token **`-20.0%`**，大仓节省 **`30.3%–72.0%`** |
+| **架构核心方法大纲、头尾双窗、220 行复核与部分热覆盖 (`v5.4.4`)** | 零 I/O `buildArchitectureFileOutlines`（主+早退组件双分支 + DTO 降权优先核心方法）+ 65/35 头尾双窗 `computeDelegateHeadTailPlan` + `ov_verify` `220` 行 + `partial_overlay` | **`49/49` 单测 + 18 场定向 + 60 场全量三组对照**：**`ondemand 43.33` (`-49.6%` Tok / `39.39s`) & `preload 42.67` (`-53.5%` Tok / `36.06s -8.7%`) 双超 Native (`42.00`)**；分差 `0.5`、`0/60` 报错、`Local-5` `97.78%` 锚点 |
+| **委托尾部截断提醒、兄弟方法索引与 `ov_verify` 混参兼容 (`v5.4.3`)** | `boundedDeclarationEndLine(..., 400)` 尾部 `unread_range` + 零 I/O `buildDelegatePeerMethods`（`status@168` 等）+ `ov_verify` `{ start/end + literal }` 兼容 + 锚点统计口径修正 | **`42/42` 单测 + 12 场 `jiuwenswarm-local` + 9 场兼容重跑**：`ondemand` 6 场 **`0` 报错**、**`37.68s (-6.1%)`**、**`-29.3%` Tok**、锚点 **`62/72 > Native`**、盲评 **`3.83/5`**；重算 `v5.4.2` `Local-5` 真实锚点 `96.3% / 95.2% > Native`、`Lumen preload` `30/30` |
+| **跨文件入口桥接、PS 5.1 修复与兼容清零 (`v5.4.2`)** | `buildCrossFileEntryCallers` + PS 5.1 `$PSScriptRoot` 修复 + 4 项防御性入参兼容守卫（嵌套 `input` 解包、`ov_grep` `glob` 别名、`path` / `per_node_limit<=200`、顶层 `context_lines`） | **`39/39` 单测 + 60 场全量三组对照**：`jiuwenswarm-local` Fact 1 **`3/3` 满分**（`32.74s` / `-46.3%` Tok）；全量 `ondemand` **`41.83/46`**（`Local-5 18.67>Native`、`-46.7%` Tok），`preload` **`41.50` 零波动**（**`36.22s -8.3%`** / **`-58.2%` Tok**），`Arch-5` **0 报错** |
+| **首跳对齐、同级薄封装穿透与深度复核 (`v5.4.1`)** | `ov_call`/`SKILL.md` 双路由前置对齐 + `buildImportedSiblingCallees`（出度排序）+ `resolveSiblingThinWrapperDelegate`（`<=35` 行薄封装穿透）+ `ov_verify` `160` 行/顶层 `truncated_ranges` | **`33/33` 单测 + 9 轮 `ondemand`**：均时 **`44.25s`（快于 Native `47.48s`）**、Tokens **`-27.6%` (`-51.6%` vs Native)**、**`0` 报错**、架构 **`3/3` 首跳 `4.83/5`**、`jiuwenswarm-local` 锚点 **`32/36 > Native`** |
+| **兼容清错、净化骨干与边界摘要 (`v5.4.0`)** | `ov_resolve_symbol_context`/`ov_verify` 兼容入参 + `core_backbone_map` 过滤 DTO/短名噪声（直出 `AgentRuntime`）+ 零 I/O `secondary_subsystems_summary` | **`29/29` 单测 + `preload` 6 场**：耗时 **`63.90→58.31s (-8.7%, -20.4% vs Native)`**、Tokens **`-31.7%` (`-56.7% vs Native`)**、0 报错、`agent-insight` F2 **`6/6=1.0`** |
+| **超大仓骨干导航与长尾提速 (`v5.3.10`)** | `pathSubsystem` 核心深分桶 + `filterSecondarySubprojectRoots` + `isImplementationSourcePath` 源码过滤 + 零 I/O `core_backbone_map` + `activeSymbolRetrieval` 互斥 | **`25/25` 单测 + 全量 60 场干净三组对照 A/B**：`ondemand` **`36.32s / -46.4% Tok`**（`Arch-5 24.17>24.00`）、`preload` **`35.13s / -38.3% Tok`** |
+| **2 跳入口完整函数窗 & 部署校验 (`v5.3.9`)** | `secondHopIncomingCallersBridge` 优先路由体 `<=100` 行完整扩展 + `verify-*` `auto\|lazy\|retrieval` 检测 | **0 新 Token**：`22/22` 离线单测 PASS（`agent-insight` `route.ts:11-60` 完整 `resolveUser..NextResponse.json`）、实机 `verify-windows-deployment.ps1` **`tool_profile=lazy` / `DEPLOYMENT_VERIFIED`** |
+| **摩擦修复与定向回归 (`v5.3.8`)** | `ov_verify` `VERIFY_BUDGET_EXHAUSTED` 软降级 + `ov_grep` `path`/`include` + 聚焦局部自动分流 + `nonAux >= 1` | **`20/20` 离线单测 + `12` 次实机定向回归**：`ov_call` 报错 **`7→0`**、`discovery_locked` **`4→0`**、`arch_aux_windows` **`1→0`**、耗时 **`-15.4%`**（`46.41→39.24s`）、Tokens **`-19.1%`**、盲评 `17.17/20` vs `17.50`（3 题持平） |
+| **五仓 10 题 × 3 轮三组盲评 (`v5.3.7` 基线)** | HTTP 直连 + `(mtimeMs, size)` 缓存 + 内部并行 + 大仓首跳扩容 + `instructions` 可选预加载 | **`preload` 均分 `42.83 / 46 (93.12%) > Native 42.00`**（`Local-5` `19.67 > 18.67`、`30/30` 首请求注入、`24/30` 零 `skill()`）；**`ondemand` 高低分差 `1.5`**、总 Token **`-12.8%`**（`Arch-5` **`-19.6%`**）、调用 **`-17.5%`**；`60/60` `arch_aux_windows = 0` |
+| **AC-01 语义模糊检索** | `ov_retrieve_concept_context` 一步语义发现与概念页缓存 | 两组召回与精确率 **`24 / 24 (100%, 0 幻觉)`**；总 Token **`-20.0%`**，大仓节省 **`30.3%–72.0%`** |
 | **AC-02 跨语言增量隔离** | Python `ast` + 13 族 Tree-sitter + Vue/Svelte SFC + CUDA 平衡预检 | **19/19** 合法/损坏语种全拦；**`0 / 3,326`** 实仓文件误报；0 悬空边 |
 | **结构导航与零依赖** | `structural_map.py` Tree-sitter AST 优先 + 无语法包词法自动回退 | 覆盖 30+ 扩展名（含 `.vue/.svelte/.proto/.sql/.tf`），300 窗上限内亚秒响应 |
 | **安全授权与精简打包** | `confirm_repository_write` 只读构图契约 + `validate-release.py` 校验 | 普通分析零隐式写盘；通用发行 ZIP 精简至 **48** 文件，自动排除旧版发布说明 |
@@ -17,7 +25,7 @@
 > - **`ov_call` 懒门面（`lazy` 懒加载）**：启动时不把 23 个 `ov_*` 工具的全部参数说明书（JSON Schema）塞进每一轮大模型提示词，只暴露一个统一总开关 `ov_call`；只有模型需要查参数时才调用 `ov_describe` 按需加载，从而显著节省每轮输入 Token。
 > - **2 跳入桥 & 薄包装委托**：普通 1 跳调用链经常只停在中间辅助函数（“1 跳断链”）或薄壳转发函数（“壳方法提前收束”）。`v5.3.2` 会自动再往上游追 1 跳到达真正的 API/CLI 入口，或自动把壳函数实际调用的底层实现源码窗一并带上。
 > - **AC-01 语义模糊 & AC-02 跨语言增量隔离**：`AC-01` 指“提问里完全不提文件名和函数名，只描述功能行为”的跨仓搜索基准；`AC-02` 指“在增量更新代码图谱前先按语言做语法预检，把写坏的文件隔离出来，防止图谱被残缺节点污染”的机制。
-> - **同步 A/B & 源码锚点**：所有对照臂在同一天、同一模型下交替串行跑完同一批固定题目；“源码锚点（177 处）”指回答中必须精确对应到的 `文件路径:行号` 证据位置。
+> - **同步 A/B & 源码锚点**：所有对照组在同一天、同一模型下交替串行跑完同一批固定题目；“源码锚点（177 处）”指回答中必须精确对应到的 `文件路径:行号` 证据位置。
 
 ---
 
@@ -45,7 +53,7 @@
 | **LSP 语言服务** | 单语言编辑器内跳转定义与类型推导 | 编译器/类型级精确解析 | 异构多语言仓库、未启动服务或全局架构视角受限 |
 | **OpenViking** | 跨语言资源索引、行为概念向量搜索与有界窗口读取 | 通过 `ov_retrieve_concept_context` 一步定位陌生术语对应文件 | 不维护持久化调用边与社区聚类图谱 |
 | **Graphify（可选）** | 跨文件调用链、子系统社区划分、中心节点排序 | 给出跨文件跳转路径与架构组件候选 | 静态边非编译器证明（尤其 `INFERRED` 边）；损坏源码文件易因错误恢复污染图谱 |
-| **本 SKILL 控制与解析层** | 统一懒加载门面、只读授权保护、多语言 AST 候选与状态收敛 | 兼顾大仓省量与事实完整性；按证据范围约束检索，效果见第 6 节 | 不替代单元测试运行与动态反射/运行时派发验证 |
+| **本 SKILL 控制与解析层** | 统一懒加载门面、只读授权保护、多语言 AST 候选与状态收敛 | 兼顾大仓省量与事实完整性；10 题零退化且参数错误率极低 | 不替代单元测试运行与动态反射/运行时派发验证 |
 
 > **如何理解 Graphify 的 `INFERRED` 边？**：静态扫代码时，像多态接口调用、同名方法匹配或动态字符串拼接这类连接并不是编译器严格推导出来的，而是工具按名字与上下文**启发式猜出来**的，Graphify 会将其标为 `INFERRED`。因此图谱连线**只作“往哪找”的线索**，不能直接当成事实结论，必须读到对应源码行后才能写入回答。
 
@@ -91,7 +99,7 @@ flowchart LR
 3. **概念与未知入口（`ov_retrieve_concept_context`）**：面对不包含目标符号或文件名的行为描述，一步串联语义检索、概念页缓存、`ov_graph_repository` 只读检视与首批验证窗口生成。
 4. **已知符号追踪（`ov_retrieve_symbol_context`）与 `v5.3.2` 自动桥接**：
    - 严格区分 `direction: "incoming"`（只查“谁调用了我”，返回调用方清单 `caller_inventory`）与 `direction: "both"`（既看自身实现也往下游扩展“我调用了谁”），支持 `relationship_scope: "cross-file"`（跨文件追踪）。
-   - **受控 2 跳调用入桥（`secondHopIncomingCallersBridge`）**：*通俗来说就是防止“1 跳断链”*。例如在 `agent-insight` 仓追踪底层解析函数 `parseCallStats` 时，第 1 跳只命中中间工具函数 `aggregateFleetReliability`（它并不是对外 HTTP API）；此时工具会自动沿新鲜 Graphify 图谱再往上多追 1 跳，锁定真正的路由文件 `reliability/route.ts` 并验证调用行号，随同返回至多 2 个 `second-hop-caller-window` 源码窗，避免模型猜错同级接口（如误选 `breakdowns/route.ts`）。
+   - **受控 2 跳调用入桥（`secondHopIncomingCallersBridge`，`v5.3.9` 扩展完整入口函数窗）**：*通俗来说就是防止“1 跳断链”与“只看半截路由”*。例如在 `agent-insight` 仓追踪底层解析函数 `parseCallStats` 时，第 1 跳只命中中间工具函数 `aggregateFleetReliability`；此时工具会自动沿新鲜 Graphify 图谱再往上追第 2 跳锁定路由文件 `reliability/route.ts`；自 `v5.3.9` 起，当命中优先入口路径（`api`/`routes`/`handlers`/`controllers`/`cli`/`main`/`/route.*`）且封闭函数体 `<= 100` 行时，自动交付**完整处理函数体**（如 `route.ts:11-60`，一次涵盖 `resolveUser`、`starts[0]` 参数守卫到 `NextResponse.json` 返回），避免只看调用点周围几行漏掉入口边界。
    - **薄包装委托展开（`thinWrapperDelegateBridge`）**：*通俗来说就是防止“看到壳就以为看完了”*。当 `both`/`outgoing` 命中的公开方法只有 ≤30 行，实质上只是转发给同文件私有函数或另一模块的辅助方法时，工具会自动把真正干活的底层实现窗（`delegate-implementation-window`）和下游调用清单（`delegate_callees`）一并带出。
 5. **仓库总体架构与多组件拓扑（`ov_architecture_context`）**：
    - 支持传 `components`（允许未知文件路径时仅传 `symbol`；`v5.3.2` 起 `focus` 改为可选并自动从 `query`/组件信息兜底；`v5.3.3` 起在 C++ 重载符号落空或声明偏移时，若传了合法 `requestedPath` 会自动回退到文件级 focus 定位；`v5.3.4` 起当宽架构查询传了 `pyproject.toml`/`README.md` 等非代码路径且命中 0 窗口时，自动回落至 Graphify 种子检索，消除空窗口短路）。
@@ -99,13 +107,13 @@ flowchart LR
    - 对仅传自然语言 `query` 且其中包含 `>= 2` 个唯一图谱符号的请求，`deriveComponentsFromQuery()` 会自动把问题拆成组件路径导航，并将图谱尚未覆盖到的语义子句明确写进 `recovery_scope`（待补证缺口清单）；纯图谱选种统一记为 `graph_status.use = "graph-seed-navigation"`（`seed_algorithm: 10`，`v5.3.4` 起优先利用已知锚点路径执行单文件级 `ov_symbols` grep，显著压低延迟）。
    - 通过共享 `isAuxiliaryArchitectureWindowPath()`、`isUiPresentationPath()` 与 `isSecondarySubsystemPath()`（`v5.3.4` 拆细）仅剔除 `bench/`、`example/`、`docs/`、`tests/`、`mock/`、`vendor/` 等纯辅助噪声（`spdlog-architecture` 保持纯净且 3 轮全满分），而将 `frontend/`、`tui/`、`tools/`、`integrations/`、`deploy/` 改为温和次级排序（提问涉及前端/端侧/子系统/边界/技术栈时免除惩罚）；架构单窗上限保留 **`40 行 / 12,000 字符`**。
    - **跨文件优先窗排序与参数防错清零（`v5.3.5`）**：`prioritizeArchitectureEvidenceWindows` 在填充证据窗时优先确保不同核心文件各占至少 1 窗（清除单文件连占多窗引起的早停低分）；`ov_verify` 支持 `{path}` 单字段简写、严格互斥 union 分支、`items <= 8` 平滑截断与 `balanced`/`broad` 双次 `verify` 额度；`ov_retrieve_symbol_context` 平滑截断 `symbols <= 4` 与 `per_node_limit <= 6`；`ov_resolve_symbol_context` 省略 `root` 自动复用会话根；`ov_architecture_context.components` 放宽至 16 并截断前 8，且静默过滤缺 `symbol`/`path` 条目。
-   - **HTTP 全路径提速、并发缓存与大仓首跳扩容（`v5.3.7`）**：`ov-read-transport.ts` 补齐 `ls` 直连 HTTP（复合调用 `ov_cli_spawns = 0`）；`loadGraph()` 升级 `(mtimeMs, size)` 校验与并发去重，实测 `jiuwenswarm` `58,439` 节点图谱热命中 **`935.65 ms → 0.264 ms`**；`graphPreflight()`、`buildRepositoryLayout()` 与 `mandatory_stages` 内部阶段改为 `Promise.all` 并行；当 `graph.sourceFiles.size >= 400` 时，`ov_architecture_context` 自适应扩容至 **`max_anchors = 8`、`12` 窗 × `28` 行 / `18,000` 字符**（小仓保持 `8 / 40 / 12,000` 不变），在 `jiuwenswarm-architecture` 上将端到端耗时由 `106.3s` 压低至 **`60.3s`（`-43.3%`）**、LLM 请求 **`-50.0%`**、Input Tokens **`-72.8%`**。
+   - **HTTP 全路径提速、并发缓存与大仓首跳扩容（`v5.3.7`）+ 超大仓骨干映射、去噪与薄封装穿透（`v5.3.10–v5.4.1`）**：`ov-read-transport.ts` 补齐 `ls` 直连 HTTP（复合调用 `ov_cli_spawns = 0`）；`loadGraph()` 升级 `(mtimeMs, size)` 校验与并发去重，实测 `jiuwenswarm` `58,439` 节点图谱热命中 **`935.65 ms → 0.264 ms`**；当 `graph.sourceFiles.size >= 400` 时，`ov_architecture_context` 自适应扩容至 **`max_anchors = 8`、`12` 窗 × `28` 行 / `18,000` 字符**；`v5.3.10` 引入 `pathSubsystem` 核心层深分桶、`filterSecondarySubprojectRoots` 主包根识别、`isImplementationSourcePath` 拦截 `.md` 文档节点、`buildCoreBackboneMap` 零 I/O 交付 10 个主干枢纽与 `activeSymbolRetrieval` 并发防抢占；`v5.4.0` 进一步在 `buildCoreBackboneMap` 中过滤 DTO/工具噪声、封顶度数权重并上榜 `AgentRuntime`，新增零 I/O `buildSecondarySubsystemsSummary` 补齐前端/端侧/子工程边界，并在 `ov_resolve_symbol_context` 与 `ov_verify` 显式范围分支补齐兼容字段以清零 Schema 报错；`v5.4.1` 在 `ov_retrieve_symbol_context` 中新增按真实调用出度排序的 `buildImportedSiblingCallees` 及 `<=35` 行薄封装穿透 `resolveSiblingThinWrapperDelegate`（零额外磁盘 I/O），并将 `ov_verify` 单项上限提至 `160` 行且输出顶层 `truncated_ranges` 与 `VERIFY_TRUNCATED` `directive`。
    - **全栈布局、入口感知与 HTTP 直连提速（`v5.3.4`）**：`buildRepositoryLayout` 有界 BFS 子工程清单与 `entry_files` 交付 + 默认 HTTP 只读直连 + 2s Git TTL 缓存 + 单文件锚点 `ov_symbols` grep。
 
 ### 4.2 安全授权与证据收敛
 - **索引创建授权与按仓隔离命名空间（`v5.3.6`）**：`ov_index_repository` 先检查传统公共根 `viking://resources/code-source`（若存在且匹配当前工作树则向后兼容复用）；当传统默认根不存在或属于其他工作树且未强制 `OPENVIKING_SOURCE_ROOT` 时，自动探测确定性隔离命名空间 `repositoryNamespaceRoot(repository)`（`viking://resources/code-sources/<slug>-<hash>`），命中匹配即返回 `INDEX_PRESENT`（`reason: "DEFAULT_ROOT_REDIRECTED"`），避免多仓共享服务端误报“索引不存在”。若双根均未建库，则确认提案（`INDEX_CREATION_CONFIRMATION_REQUIRED` / `INDEX_MISSING`）与 `action="create"` 导入流程均默认在按仓隔离命名空间建立，并严格要求显式授权或 `OPENVIKING_AUTO_INDEX=1` 预授权，避免未经确认外发源码或污染公共默认根。
 - **只读构图契约（沿用 v5.2.1）**：`ov_graph_repository inspect|status` 始终保持只读；`create|update` 必须由用户显式要求并传 `confirm_repository_write=true`，否则返回 `GRAPH_CREATE_CONFIRMATION_REQUIRED` / `GRAPH_UPDATE_CONFIRMATION_REQUIRED` 并安全降级至 `graph_mode=off`——保证普通“问代码”永远不会偷偷往用户仓库里写 `graphify-out/` 文件。
-- **软收口状态 `PARTIAL_FINAL`、缺口清单 `recovery_scope` 与参数防错（`v5.3.3`）**：当工具发现“关键模块已经找到一部分，但还有几项细节尚未读到”时，不会假装已经全部完成，也不会让模型继续漫无目的地重搜整个仓库，而是返回 `PARTIAL_FINAL`（或 `baseline_recovery_required=true`）。它的含义是：**立刻锁止冗余的广撒网检索，保留手里已经交付的源码窗口，只对照 `recovery_scope` 列出的缺口清单**，用作用域内的原生 `grep/read` 或单次 `ov_verify`（单次至多 8 项，`balanced` 和 `broad` 会话各允许两次复核，字面量模式的 `context_lines` 为 0–12 行）把缺失几处读实；自 `v5.3.3` 起，`ov_verify` 对越界 `context_lines`（>12）与 `limit`（>6）执行安全钳制、`ov_grep` 在省略 `root` 时自动复用活跃会话根目录，避免无意义的格式报错。
+- **软收口状态 `PARTIAL_FINAL`、缺口清单 `recovery_scope` 与参数防错（`v5.3.3`）**：当工具发现“关键模块已经找到一部分，但还有几项细节尚未读到”时，不会假装已经全部完成，也不会让模型继续漫无目的地重搜整个仓库，而是返回 `PARTIAL_FINAL`（或 `baseline_recovery_required=true`）。它的含义是：**立刻锁止冗余的广撒网检索，保留手里已经交付的源码窗口，只对照 `recovery_scope` 列出的缺口清单**，用作用域内的原生 `grep/read` 或单次 `ov_verify`（每会话限 1 次批量复核，至多 8 项、`context_lines` 0–12 行）把缺失几处读实；自 `v5.3.3` 起，`ov_verify` 对越界 `context_lines`（>12）与 `limit`（>6）执行安全钳制、`ov_grep` 在省略 `root` 时自动复用活跃会话根目录，避免无意义的格式报错。
 - **跨模块跟读与锁外等待核验原则**：遇到服务层/包装方法通过 `import` 调用同级模块或外部 helper（如构建、检查点、持久化、初始化）时，必须顺着 `import` 打开被调模块源码核对；分析并发锁行为时，不能只看进入锁的那几行，还要读过 `async with` / `try...finally` 退出块之外的“**锁外等待作用域**”，确认慢速 `await` 或 I/O 到底是在持锁期间还是释放锁之后执行，才下结论。
 
 ---
@@ -163,42 +171,54 @@ flowchart TD
 
 ## 6. 实测验证矩阵与量化分析
 
-### 6.1 五仓 10 题 × 3 轮三臂同池盲评（`Native` vs `v5.3.7 ondemand` vs `v5.3.7 preload`，`deepseek-v4.1-flash-1017`）
+### 6.1 五仓 10 题 × 3 轮三组同池盲评（`Native` vs `v5.4.4 ondemand` vs `v5.4.4 preload`）
 
-覆盖 `Lumen`（Rust）、`rich`（Python）、`spdlog`（C++）、`agent-insight`（Next.js/React/TS）与 `jiuwenswarm`（大型 Python 多智能体）各 1 题局部追踪（`local`）+ 1 题仓库架构（`arch`），每题 3 轮重复运行（`v5.3.7 ondemand` 30 次 + `v5.3.7 preload` 30 次 = **60 次新运行**），与此前同模型、同任务的 `Native` 30 份基线答案共同进入同一只读盲评池（每题 `C1..C9`，共 **90 份答案**）由独立盲评子代理对照真实源码按 **46 项冻结 oracle facts** 客观评分：
+覆盖 `Lumen`（Rust）、`rich`（Python）、`spdlog`（C++）、`agent-insight`（Next.js/React/TS）与 `jiuwenswarm`（大型 Python 多智能体）各 1 题局部追踪（`local`）+ 1 题仓库架构（`arch`），每题 3 轮重复运行（`ondemand` 30 次 + `preload` 30 次 = **60 次新运行**），与 `Native` 30 次基线共同混入同一只读盲评池（共 **90 份答案**）由独立盲评子代理对照真实源码按 **46 项冻结 oracle facts** 客观评分：
 
-| 评测范围（3 轮均值） | 对照组 | 盲评均值 (Min–Max / 极差) | 平均 Input Tokens | 平均工具调用 (`skill`/`ov`) | 平均 Wall Time | `ov_call` 报错 |
-|---|---|---:|---:|---:|---:|---:|
-| **全量 10 题**（满分 46） | `Native（无 SKILL）` | `42.00` (`40.0–43.0`, `range 3.0`) | `505,138` (`5,051,382`) | `28.00` (`0`/`0`) | **`39.51 s`** | — |
-| | **`v5.3.7 ondemand`** | `41.67` (`41.0–42.5`, **`range 1.5`**) | **`440,396` (`-12.8%`)** | **`23.10` (`-17.5%`, `1.00`/`1.03`)** | `44.70 s` | **`1 / 30`** |
-| | **`v5.3.7 preload`** | **`42.83` (`93.12%`, `40.5–44.5`)** | `522,985` (`+3.5%`) | `24.80` (`-11.4%`, `0.20`/`1.70`) | `45.17 s` | `8 / 30` |
-| **架构 5 题**（满分 25） | `Native（无 SKILL）` | **`23.33`** (`93.33%`) | `908,496` | `46.00` | **`56.99 s`** | — |
-| | **`v5.3.7 ondemand`** | `22.67` (`90.67%`) | **`730,488` (`-19.6%`)** | **`35.60` (`-22.6%`)** | `59.96 s` | `1 / 15` |
-| | **`v5.3.7 preload`** | `23.17` (`92.67%`) | `893,557` (`-1.6%`) | `40.60` (`-11.7%`) | `61.45 s` | `6 / 15` |
-| **局部 5 题**（满分 21） | `Native（无 SKILL）` | `18.67` (`88.89%`, `min 17.0`) | **`101,780`** | `10.00` | **`22.04 s`** | — |
-| | **`v5.3.7 ondemand`** | `19.00` (`90.48%`, **`range 1.0`**) | `150,304` | `10.60` | `29.44 s` | **`0 / 15`** |
-| | **`v5.3.7 preload`** | **`19.67` (`93.65%`, `+4.76 pp`)** | `152,413` | **`9.00` (`-10.0%`)** | `28.88 s` | `2 / 15` |
+| 评测范围（3 轮均值） | 对照组 | 盲评均值 (高低分差) | 平均 Input Tokens (vs Native) | 平均工具调用 | 平均 Wall Time (vs Native) | 真实源码锚点 | `ov_call` 报错 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **全量 10 题**（满分 46） | `Native（无 SKILL）` | `42.00` (`91.30%`, `分差 4.0`) | `505,138` | `28.00` | `39.51 s` | `487/531` (`91.71%`) | — |
+| | **`v5.4.4 ondemand`** | **`43.33`** (`94.20%`, **`+1.33 > Native`**, **`分差 0.5`**) | **`254,698` (`-49.6%`)** | `16.93` (`-39.5%`) | **`39.39 s` (`-0.3%`)** | `476/531` (`89.64%`) | **`0 / 30`** |
+| | **`v5.4.4 preload`** | **`42.67`** (`92.75%`, **`+0.67 > Native`**, **`分差 0.5`**) | **`234,861` (`-53.5%`)** | `17.70` (`-36.8%`) | **`36.06 s` (`-8.7%`)** | `480/531` (`90.40%`) | **`0 / 30`** |
+| **架构 5 题**（满分 25） | `Native（无 SKILL）` | `24.00` (`96.00%`, `分差 0.0`) | `908,496` | `46.00` | `56.99 s` | `237/261` (`90.80%`) | — |
+| | **`v5.4.4 ondemand`** | `23.83` (`95.33%`, `分差 0.5`) | **`427,583` (`-52.9%`)** | `27.00` | **`51.61 s` (`-9.4%`)** | `212/261` (`81.23%`) | **`0 / 15`** |
+| | **`v5.4.4 preload`** | **`24.33`** (`97.33%`, **`+0.33 > Native`**, `分差 0.5`) | **`395,344` (`-56.5%`)** | `29.00` | **`49.81 s` (`-12.6%`)** | `216/261` (`82.76%`) | **`0 / 15`** |
+| **局部 5 题**（满分 21） | `Native（无 SKILL）` | `18.00` (`85.71%`, `分差 4.0`) | `101,780` | `10.00` | **`22.04 s`** | `250/270` (`92.59%`) | — |
+| | **`v5.4.4 ondemand`** | **`19.50` (`92.86%`, `+1.50 > Native`, 5 题全超)** | **`81,813` (`-19.6%`)** | `6.87` | `27.17 s` | **`264/270` (`97.78% > Native`)** | **`0 / 15`** |
+| | **`v5.4.4 preload`** | **`18.33` (`87.30%`, `+0.33 > Native`, `分差 1.0`)** | **`74,377` (`-26.9%`)** | **`6.40`** | `22.32 s` (`+1.3%`) | **`264/270` (`97.78% > Native`)** | **`0 / 15`** |
 
-- **准确率、稳定性与速度如实边界**：全部 `60` 次 `v5.3.7` 运行实现 `60/60` 完整退出、`0` 上游失败、`arch_aux_windows = 0`。`preload` 实现 **`30/30` 首请求注入 SKILL**、`24/30` 零 `skill()` 调用（均值 `0.20`），盲评均分 **`42.83/46 (93.12%)`** 超越 Native（`91.30%`），在 `Local-5` 领先 Native `+4.76` 个百分点（`rich-local` `3.00/3.00`、`jiuwenswarm-local` `5.00/5.00`、`Lumen-architecture` `4.50/5.00`）；`ondemand` 保持最紧极差（`1.5`）且在 `Arch-5` 节省 **`19.6%`** Input Tokens（全量 `-12.8%`、`ov_call` 仅 `1/30` 报错）。全量平均耗时仍高出原生约 `5s`，日志记录到 `deepseek-v4.1-flash-1017` 在超大仓长尾轮次、简单局部题固定流程开销与 Windows 下 OpenCode 并发 `ripgrep` 报错重试（`ondemand 41` / `preload 46` 次）及 `preload` 下 4 次 `ov_verify` `2/2` 预算触顶。（此前 `v5.3.5-rc.4` 同核心 30 次双盲基线得分为 `42.33 vs Native 42.33`、`Tokens -16.9%`。）
+- **全维实测亮点与如实边界**：
+  - **两种模式双双反超 Native、零报错且稳态收敛 8 倍**：`All-10` 上 `ondemand` 取得 **`43.33/46 (94.20%)`**（Tokens `-49.6%`，`39.39s -0.3%`）、`preload` 取得 **`42.67/46 (92.75%)`**（Tokens **`-53.5%`**，`36.06s -8.7%`、`30/30` 首请求注入 `SKILL.md`），双方 3 轮高低分差均从 `Native` 的 `4.0` 收窄至 **`0.5`**，**`60/60` 场 `0` `ov_call` 报错 & `0` 参数校验错误**，`Arch-5` `0` 辅助噪声窗（分别交付 `56` / `61` 次 `file_method_outlines`）。
+  - **架构与局部逐题全面突破**：`rich-architecture preload` **`5.00 [5, 5, 5]`**（`44.01s -27.2%`、`-66.3%` Tok）、`agent-insight-architecture ondemand` **`5.00 [5, 5, 5]`**（`42.93s -34.9%`、`-86.0%` Tok）、`jiuwenswarm-architecture preload` **`5.00 [5, 5, 5]`**（`75.08s`、`-50.5%` Tok）；局部 5 题上 `ondemand` **5 题全部领先 Native**（`19.50` vs `18.00`），`jiuwenswarm-local ondemand` **`4.67 [4.5, 5, 4.5] > Native 4.50`**（Tokens `-43.5%`），`Local-5` 两组真实源码锚点均达 **`264/270 (97.78% > Native 92.59%)`** 且全工具 `0/30` 报错。唯一客观边界仍在极小仓（`Lumen` 48 文件）简单局部题——原生 `grep` 仅 `14.3s`，故保留原生短路径推荐。（早期历史基线：`v5.4.2` `41.83`/`41.50` [零波动]、`v5.3.10` `41.50`/`40.83`、`v5.3.7` `41.67`/`42.83`、`v5.3.5-rc.4` `42.33`。）
 
 #### 评分规则与盲评协议（`46` 项 Oracle Facts）
 1. **分值构成（满分 46 分）**：每道题对照预先冻结的 `oracle.json` 标准事实要点清单评分（每条要点 `1` 分）。局部 5 题共 `21` 分（`Lumen-local` `3`、`rich-local` `3`、`spdlog-local` `5`、`agent-insight-local` `5`、`jiuwenswarm-local` `5`）；架构 5 题各 `5` 分共 `25` 分。
 2. **单条三档给分（`1` / `0.5` / `0`）**：`1.0` 分 = 明确陈述机制或调用链，且路径、符号与源码行为吻合；`0.5` 分 = 仅覆盖部分要点或遗漏关键分支开关/路径行号；`0.0` 分 = 缺失、结论错误或张冠李戴（如虚构路径或将同级函数行号误归给目标方法）。
-3. **三臂同池打乱与源码实查**：每道题将「无 SKILL（Native）3 轮」、「`v5.3.7 ondemand` 3 轮」与「`v5.3.7 preload` 3 轮」共 **9 份**答案去掉外层组别标识并按确定性随机种子打乱编号为 `C1..C9`（`blind-key.json` 严格隔离）。两位独立只读盲评子代理必须对照真实仓库源码核实引用与行号后再按要点逐条打分，解盲后汇总 3 轮均值、最低分 `min` 与极差 `range`。
+3. **三组同池双盲打乱与源码实查**：每道题将「无 SKILL（Native）3 轮」、「`v5.3.7 ondemand` 3 轮」与「`v5.3.7 preload` 3 轮」共 **9 份**答案移除外层组别标识并按确定性随机种子打乱编号为 `C1..C9`（`blind-key.json` 严格隔离）。两位独立只读盲评子代理必须对照真实仓库源码核实引用与行号后再按要点逐条打分，解盲后汇总 3 轮均值、最低分与高低分差。
 4. **只读沙箱与资源计量**：所有运行均禁用 `bash/edit/write`，强制校验 `exit=0`、`upstream_failures=0` 及工作树/图谱零改动；Input Tokens 按每轮 API 请求的 `input + cache.read` 累加，Wall Time 为完整端到端真实执行耗时。
 
 ### 6.2 AC-01 跨仓语义模糊检索配对基准（6 对 12 次）
 
-6 道提示词刻意不出现目标文件名与符号名的任务，双臂交替串行对比：
+6 道提示词刻意不出现目标文件名与符号名的任务，两组交替串行对比：
 
-- **召回与引用精确度**：`native` 与 `skill` 双臂均取得 **`24 / 24 (100%)`** 靶点覆盖与 **`24 / 24 (100%, 0 幻觉)`** 人工逐行复核精确度。
-- **整体省量与规模分层**：`skill` 臂总 Input Tokens **`450,313`**（vs Native `562,796`，**`-20.0%`**），总调用 **`44` 次**（vs `59` 次，**`-25.4%`**）。为什么大仓省而小仓反而更高？因为开启 SKILL 时首轮需要附带一次规范说明（固定开销约几十 k tokens）：在大型仓库（`agent-insight` 1,320 文件、`jiuwenswarm` 1,593 文件）里，`ov_retrieve_concept_context` 首跳精准命中就能省下大量多轮盲搜，净节省 **`30.3%`、`57.0%` 与 `72.0%`** tokens；而在小型仓库（`Lumen` 48 文件、`rich` 213 文件）里原生 `grep` 仅 5–6 步即可看完，加了首轮 SKILL 固定开销后反而不如原生轻量——这也是本 SKILL 在明确窄范围小仓直接推荐原生短路径的原因。
+- **召回与引用精确度**：`native` 与 `skill` 两组均取得 **`24 / 24 (100%)`** 靶点覆盖与 **`24 / 24 (100%, 0 幻觉)`** 人工逐行复核精确度。
+- **整体省量与规模分层**：`SKILL` 组总 Input Tokens **`450,313`**（vs Native `562,796`，**`-20.0%`**），总调用 **`44` 次**（vs `59` 次，**`-25.4%`**）。为什么大仓省而小仓反而更高？因为开启 SKILL 时首轮需要附带一次规范说明（固定开销约几十 k tokens）：在大型仓库（`agent-insight` 1,320 文件、`jiuwenswarm` 1,593 文件）里，`ov_retrieve_concept_context` 首跳精准命中就能省下大量多轮盲搜，净节省 **`30.3%`、`57.0%` 与 `72.0%`** tokens；而在小型仓库（`Lumen` 48 文件、`rich` 213 文件）里原生 `grep` 仅 5–6 步即可看完，加了首轮 SKILL 固定开销后反而不如原生轻量——这也是本 SKILL 在明确窄范围小仓直接推荐原生短路径的原因。
 
-### 6.3 AC-02 与 `v5.3.1–v5.3.7` 离线及实机机制验证（零模型 Token / 定向增效实验）
+### 6.3 AC-02 与 `v5.3.1–v5.4.4` 离线、冒烟及定向/全量回归验证
+
+- **`v5.4.4` 离线单测、`18` 场定向回归与全量 60 场三组盲评（`test-v544-release.mjs`）**：**`49/49 PASS`**（`PASS 43–49` 实证 P0 `buildArchitectureFileOutlines` 主分支与早退组件分支、`returned_range`、DTO 数据容器抑制、P1a `computeDelegateHeadTailPlan` 65+35 头尾双窗、P1a `ov_verify` `220` 行上限与 P1b `partial_overlay` 脏工作区实时磁盘读取）。两批共 18 场定向回归（`12` 场 P0+P1 + `6` 场 `rich-architecture` 早退重跑）实现 **`0/18` `ov_errors`**、`jiuwenswarm-local preload` 盲评由 `3.50 → 4.00`（锚点 `24/36 → 30/36`）、`rich-architecture` `6/6` 触发 `file_method_outlines`（`37.73s` / `34.91s`）。在五仓 10 题 × 3 轮全量 60 场三组盲评中：**`ondemand` `43.33/46`（`-49.6%` Tok、`39.39s`、`Local-5` `19.50 > Native` 全 5 题占优）与 `preload` `42.67/46`（`-53.5%` Tok、`36.06s -8.7%`、`Arch-5` `24.33 > Native`、`30/30` 首请求注入）双双超越 `Native (42.00)`**，分差均敛至 **`0.5`**、**`0/60` `ov_call` 报错**、`Local-5` 锚点 **`264/270 (97.78%)`**，`rich/agent-insight/jiuwenswarm` 三道架构题均跑出三轮全满分 **`5.00 [5, 5, 5]`**（实机 `verify-windows-deployment.ps1` `DEPLOYMENT_VERIFIED`）。
+
+- **`v5.4.3` 离线单测、锚点口径重算与双轮 12 场 `jiuwenswarm-local` 验证（`test-v543-release.mjs`）**：**`42/42 PASS`**（`PASS 40–42` 实证 `buildDelegatePeerMethods` 首位输出 `SymphonyGraphBuilder.status@168`、`boundedDeclarationEndLine(..., 400)` 检出 `SymphonyGraphBuilder.build` 真实结束行 `534` 与尾段 `339-534`、以及 `ov_verify` `{ start, end, literal }` 混参优先按显式区间执行并保留纯字面量搜索与未知字段严拒）。同步修正 `analyze-all10.mjs` / `analyze.mjs` 对 `answer_packet.source_windows` 与 `ov_verify.files` 锚点漏计后，0 Token 重算 `v5.4.2` 兼容 9 场重跑（`ov_errors 5→0`，`Lumen-local preload` `18.53s` `-30.7%`、`30/30` 满锚点；`jiuwenswarm-local preload` `36.84s`、`25/36`）及全量 60 场真实锚点（`All-10`: `457/531` `ondemand`、`467/531` `preload`；`Arch-5`: `197/261`、`210/261`；`Local-5`: **`260/270 (96.30%)`**、**`257/270 (95.19%)` 双超 Native `92.59%`**）。在 `jiuwenswarm-local` 两轮共 12 场实测中，`ondemand`（6 场）实现 **`0/6` `ov_call` 报错**、均时 **`37.68s`（`-6.1%` vs Native `40.12s`）**、Input Tokens **`222,649`（`-29.3%`）**、真实锚点 **`62/72 (86.1% > Native 83.3%)`**、双批严苛盲评均 **`3.8333/5`**（R1 `3.8333` / R2 `3.8333` `分差 0.5`，与双批 `Native 3.8333` 打平）；`preload`（6 场）均时 `39.07s`（`-2.6%`）、Tokens `262,730`（`-16.6%`）、锚点 `60/72`、盲评 `3.4167`（R2 `rep-2` 唯一暴露的 `{ start/end + literal }` 报错已在 `v5.4.3` 清零；实机 `verify-windows-deployment.ps1` 输出 `DEPLOYMENT_VERIFIED`）。
+- **`v5.4.2` 离线单测、跨文件入口回归与全量 60 场三组双盲实测（`test-v542-release.mjs`）**：**`39/39 PASS`**（`PASS 34–39` 实证 `buildCrossFileEntryCallers` 在真仓 `jiuwenswarm` 输出 `symphony_toolkits.py:_call_service@66` + `skill_manager.py:handle_skills_graph_build@1724`、PowerShell 5.1 正斜杠无 `-SkillSource` 调用 `install-opencode-tools.ps1`、以及 4 项防御性 `ov_call` 入参兼容守卫并保留异名操作 `INVALID_OPERATION_INPUT` 严检）。在 `jiuwenswarm-local` 3 轮 `ondemand` 定向回归中，Fact 1（全入口链覆盖）升至 **`3/3`（`[1, 1, 1]`）**，盲评均值 `4.33/5`，耗时 **`32.74s`**（`-31.0%` vs `v5.3.10`，`-18.4%` vs `native_ref`），Tokens **`229,041`**（`-46.3%` vs `v5.3.10`）。在五仓 10 题 × 3 轮全量三组盲评（`60` 次新运行 + `30` 次 `Native` 同池 90 份答案）中：`All-10` 下 `ondemand` 盲评 **`41.8333/46` (`90.94%`)**、Tokens **`269,116` (`-46.7%`)** 且 **`Local-5` `18.6667` 与锚点 `258/270 (95.56%)` 双双反超 Native（`18.3333` / `250/270`）**；`preload` 盲评 **`41.5000/46` (三轮零波动)**、均时 **`36.22s` (`-8.3%` vs Native `39.51s`)**、Tokens **`210,969` (`-58.2%` vs Native)**；`Arch-5` 两种模式 **`0/30` 报错** & **`0` 辅助窗**，仅有的 `5` 例 `Local-5` 参数语法报错已在 `v5.4.2` 兼容守卫中全数封堵清零（实机 `verify-windows-deployment.ps1` 输出 `DEPLOYMENT_VERIFIED`）。
+- **`v5.4.1` 离线单测与 9 轮 `ondemand` 深度回归（`test-v541-release.mjs`）**：**`33/33 PASS`**（`PASS 30–33` 实证 `buildImportedSiblingCallees` 出度首位命中 `build.py:build_graph`、`ov_verify` 160 行上限与顶层 `truncated_ranges`、`SKILL.md` `5,035` 字符架构/调用双路由前置顺序、及 `resolveSiblingThinWrapperDelegate` 穿透 `build_graph@L553 -> SymphonyGraphBuilder.build@L261`）。实机 9 轮 `ondemand` 回归（`jiuwenswarm-architecture`、`jiuwenswarm-local`、`agent-insight-local` × 3 轮；`rep-1` 架构遇宿主机 20 次 `ripgrep execution failed` 后干净重跑）：**`ov_errors = 0`**、`SESSION_ALREADY_ACTIVE = 0`、`jiuwenswarm-architecture` **`3/3`** 首跳调起 `ov_architecture_context`（耗时 `64.06s` vs Native `80.51s`，Tokens `-34.1%` vs `v5.3.10`、`-64.3%` vs Native，盲评 `4.83/5`）、`jiuwenswarm-local` **`3/3`** 穿透交付 `build.py:259-338`（`37.03s` vs Native `40.12s`，锚点 **`32/36 > Native 30/36`**，盲评 `4.17/5` 打平 `v5.3.10`）、`agent-insight-local` 锚点 `61/84 → 75/84`（`3.50/5`）；9 轮均时 **`44.25s`**（快于 `v5.3.10` `48.37s` 与 Native `47.48s`）、Tokens **`363,412`（`-27.6%` vs `v5.3.10`，`-51.6%` vs Native `750,447`）**、总锚点 `117/150`、组合盲评 `12.50/15` vs `12.67/15`。实机 `verify-windows-deployment.ps1` `DEPLOYMENT_VERIFIED`。
+- **`v5.4.0` 离线单测与超大仓实机回归（`test-v540-release.mjs`）**：**`29/29 PASS`**（`PASS 26–29` 实证 `ov_resolve_symbol_context` / `ov_verify` 兼容 0 报错、`core_backbone_map` 去除 DTO/工具噪声并上榜 `AgentRuntime@jiuwenswarm/runtime/service.py:254`、`buildSecondarySubsystemsSummary` 覆盖双仓前后端/端侧边界）。实机 `preload` 6 场回归（`jiuwenswarm-architecture` & `agent-insight-architecture`）：`6/6` 交付 `core_backbone_map` + `secondary_subsystems_summary`、**`ov_errors = 0`**、**`arch_aux_windows = 0`**、`jiuwenswarm` `3/3` 读取 `runtime/service.py`；合并均时 **`63.90s → 58.31s (-8.7%)`**（比 `Native 73.24s` 快 `-20.4%`）、Input Tokens **`1,005k → 687k (-31.7%` vs `v5.3.10`，`-56.7%` vs `Native`)**；12 份盲评 `agent-insight` 提升至 `4.8333`（`ondemand` 亦提升至 `4.50`，跨两种模式 **F2 = `6/6 = 1.0`**），合集 `9.1667 (分差 0.5)` vs `v5.3.10` `9.50`（`jiuwenswarm` 因 Flash 极速作答措辞/前缀小瑕呈 `4.33`）。实机 `verify-windows-deployment.ps1` `DEPLOYMENT_VERIFIED`。
+- **`v5.3.10` 离线审计、6 场骨干提速与干净全量 60 场三组盲评（`test-v5310-release.mjs`）**：**`25/25 PASS`**（真实 `agent-insight` 与 `jiuwenswarm` 仓一跳种子 **`8/8`** 主干源码、`core_backbone_map` **`10/10`** 核心实现、`0` `.md`/测试泄漏）；干净环境全量 60 场三组对照（90 份盲评）：`ondemand` **`36.32s`（`-8.1%` vs Native）/`-46.4%` Tokens / `41.50`（`Arch-5` `24.17 > 24.00`、`0/15` 报错）**，`preload` **`35.13s`（`-11.1%` vs Native）/`-38.3%` Tokens / `40.83`**（`Local-5` `22.55s` 逼近原生 `22.04s` 且省 `20.7%` Tokens）。
+- **`v5.3.9` 离线单测与实机部署验证（0 新 API Token，`test-v539-release.mjs`）**：**`22/22 PASS`**（在 `v5.3.8` 全 `20` 项基础上新增 `PASS 21` 实仓 `agent-insight` `route.ts:11-60` 完整入口函数体扩展验证 + `PASS 22` Windows/Linux 验证脚本双模式覆盖）；实机运行 `.\verify-windows-deployment.ps1` 自动识别全局 `-ToolProfile lazy` 并通过 `--tool ov_call` 探针（`tool_profile=lazy`、`opencode_ov_call=pass`、`DEPLOYMENT_VERIFIED`）；`live-lumen-smoke.mjs` 实测 `LIVE_V538_LUMEN_SMOKE=PASS`（`ov_cli_spawns=0`）。
 
 - **19/19 语种语法预检**：`.py/.ts/.mts/.tsx/.js/.rs/.go/.java/.cs/.kt/.php/.rb/.swift/.scala/.lua/.vue/.svelte/.cpp/.cu` 合法样本 19/19 无误报、损坏样本 19/19 准确拦截（`.vue` 与 `.svelte` 精确保持原始行号）。
 - **五仓真实源码全扫**：遍历 5 仓库共计 **3,326** 个代码文件（`agent-insight` 1,320、`Lumen` 48、`spdlog` 152、`rich` 213、`jiuwenswarm` 1,593），**`0` 误报**。
-- **结构导航、增量端到端与收敛/防错/加速/命名空间单测**：`structural_map.py` AST 混合模式（`138.1 ms`）、纯词法回退（`112.3 ms`）及实仓三库全部通过；Python/TypeScript/Rust/C++ 与 `.vue+.ts` 端到端增量更新保持未改节点 ID 100% 稳定、0 悬空边；`v5.3.7` 离线全量单测（`test-v537-release.mjs`，汇总 `v5.3.5` 参数防错 + `v5.3.6` 隔离命名空间自动发现/建库 + `v5.3.7` HTTP `ls`/图谱尺寸缓存与去重/内部并行/`>= 400` 文件 `18,000` 字符大仓扩容）**`15/15 PASS`**；在本地实机工具测速中，`jiuwenswarm` 图谱 `loadGraph` 由 `935.65 ms` 降至 `0.264 ms`、`Lumen` `ov_architecture_context` 冷/暖 `806.5 / 383.6 ms` 且 **`ov_cli_spawns = 0`**；`jiuwenswarm-architecture` A/B 中大仓扩容将耗时从 `106.3s` 降至 **`60.3s (-43.3%)`**、请求 `32 → 16 (-50.0%)`、Input Tokens **`-72.8%`**（`5/5` 要点全覆盖，`0` 报错）。
+- **`v5.3.8` 离线单测与 4 题 × 3 轮定向回归（`test-v538-release.mjs`）**：**`20/20 PASS`**（涵盖 `v5.3.7` 全 15 项 + `ov_verify` 常态 `VERIFY_BUDGET_EXHAUSTED` 软降级/`artifact_mode` 严拦截、`ov_grep` `path`/`include` 与逃逸防错、单符号局部自动分流、`nonAux >= 1` 与大仓广域阈值守卫）；实机 `Lumen` `1938` 冒烟 **`LIVE_V538_LUMEN_SMOKE=PASS`**（`ov_cli_spawns=0`、`routed_from="ov_architecture_context"`）；在 4 题 × 3 轮 `preload`（`12` 次）定向回归中，`ov_call` 报错 **`7 → 0`**、`discovery_locked` **`4 → 0`**、`arch_aux_windows` **`1 → 0`**、平均耗时 **`46.41s → 39.24s (-15.4%)`**、Input Tokens **`478.5k → 387.3k (-19.1%)`**、锚点命中 **`245/273 → 252/273`**；同池 24 份盲评 `rich-architecture (4.33=4.33)`、`spdlog-local (4.83=4.83)`、`agent-insight-architecture (4.50=4.50)` 三题持平，`agent-insight-local` 因原未改路径上 `flash` 单轮补读方差呈 `3.50 ([3, 4.5, 3]) vs 3.83`（总分 `17.17 vs 17.50`），耗时与 Tokens 分别大降 **`-34.3%`** 与 **`-45.0%`**。
+- **结构导航、增量端到端与 `v5.3.7` 测速记录**：`structural_map.py` AST 混合模式（`138.1 ms`）、纯词法回退（`112.3 ms`）及实仓三库全部通过；Python/TypeScript/Rust/C++ 与 `.vue+.ts` 端到端增量更新保持未改节点 ID 100% 稳定、0 悬空边；在 `127.0.0.1:1938` 实机 0-Token 测速中，`jiuwenswarm` 图谱 `loadGraph` 由 `935.65 ms` 降至 `0.264 ms`、`Lumen` `ov_architecture_context` 冷/暖 `806.5 / 383.6 ms` 且 **`ov_cli_spawns = 0`**；`jiuwenswarm-architecture` A/B 中大仓扩容将耗时从 `106.3s` 降至 **`60.3s (-43.3%)`**、请求 `32 → 16 (-50.0%)`、Input Tokens **`-72.8%`**（`5/5` 要点全覆盖，`0` 报错）。
 
 ### 6.4 历史 `v4.59` 并发窗口微基准（独立参考）
 在早先受控窗口工具测试中，并发执行新鲜度检查与 `ov_read_windows` 将 1 / 2 / 5 窗口的中位等待时间由 `87.4 / 93.9 / 106.7 ms` 降至 `49.4 / 58.1 / 70.8 ms`。该结果仅反映单次读取工具的延迟改进，不与上文 `v5.3.x` 端到端基准合并统计。
@@ -215,7 +235,7 @@ flowchart TD
 | 新建 Linux / WSL 环境 | `bash deploy-linux.sh` + `openviking-server init` | 安装运行时、OpenCode 与用户级服务，保留既有 `ov.conf` 与用户代理模型 |
 | 新建原生 Windows 环境 | `.\deploy-windows.ps1` + `openviking-server.exe init` | 部署本地虚拟环境、OpenCode 与启动器，绝不写入或覆盖用户 `opencode.jsonc`（可选方舟 Key 走 Windows 内置当前用户级加密接口 DPAPI 保存，不明文落盘） |
 
-### 7.2 仅安装或升级至 `v5.3.7`（推荐 `lazy` 模式）
+### 7.2 仅安装或升级至 `v5.4.4`（推荐 `lazy` 模式）
 
 Windows PowerShell：
 
@@ -244,20 +264,20 @@ OPENVIKING_TOOL_PROFILE=lazy bash ./openviking-graphify-code-retrieval/scripts/i
 <config>/plugins/openviking-budget.ts                # 默认禁用；仅在 OPENVIKING_AGENT_GUARDS=1 时生效
 ```
 
-> **可选性能优化（`opencode.jsonc` 预加载 `SKILL.md`）**：若高频分析大型仓库/整体架构、希望跳过默认首轮 `skill()` 往返并追求最高准确率，可在 `~/.config/opencode/opencode.jsonc` 加入 `"instructions": ["~/.config/opencode/skills/openviking-graphify-code-retrieval/SKILL.md"]`。`v5.3.7` 完整 60 轮三臂盲评实测：`preload` 达成 **`30/30` 首请求注入、`24/30` 零 `skill()` 调用（均值 `0.20`）**，All-10 盲评均值 **`42.83/46 (93.12%)`** 超越 Native（`91.30%`）、`Local-5` 达 **`93.65%`**；但每轮固定常驻约 `5 KB` 指令，且在弱模型上更容易多次触发 `ov_call` / 撞 `ov_verify` 2/2 预算，因此若更看重**最小极差（`1.5`）与 `Arch-5` 省 Token（`-19.6%`）**建议保留默认 `ondemand` 按需加载。**勿**叠加 `permission.skill.<name>: "deny"`，否则显式点名时会触发权限拒绝报错。
+> **可选性能优化（`opencode.jsonc` 预加载 `SKILL.md`）**：若高频分析大型仓库/整体架构、希望跳过默认首轮 `skill()` 往返并追求最快端到端延迟，可在 `~/.config/opencode/opencode.jsonc` 加入 `"instructions": ["~/.config/opencode/skills/openviking-graphify-code-retrieval/SKILL.md"]`。`v5.4.4` 全量 60 轮 A/B 实测：`preload` 达成 **`30/30` 首请求注入**，均时 **`36.06s`（`-8.7%` vs Native）**、`Arch-5` **`24.33 > Native 24.00`**（`49.81s -12.6% / -56.5%` Tokens）且 `All-10` 取得 **`42.67 > Native 42.00`**（分差 `0.5`、`0/30` 报错）；而默认 **`ondemand` 按需加载**无需常驻 `~5 KB` 固定指令，全量 **`43.33 / 46`**、`-49.6%` Tokens、`Local-5` **`19.50 > Native 18.00`**（5 题全部领先、`97.78%` 真实锚点）且 **`0/30` 报错**，仍为日常最推荐默认模式。**勿**叠加 `permission.skill.<name>: "deny"`，否则显式点名时会触发权限拒绝报错。
 
 ### 7.3 发布包校验与安全卸载
-- 执行 `python validate-release.py --skill-source openviking-graphify-code-retrieval --universal . [--zip dist/openviking-graphify-code-retrieval-v5.3.7.zip]`，核对发布清单的 SHA-256、零凭据扫描、部署契约与“仅含当前版本发布说明（48 归档项）”规则。
+- 执行 `python validate-release.py --skill-source openviking-graphify-code-retrieval --universal . [--zip dist/openviking-graphify-code-retrieval-v5.4.4.zip]`，核对发布清单中的 SHA-256、零凭据扫描、部署契约与“仅含当前版本发布说明（48 归档项）”规则。
 - 执行 `uninstall-linux.sh` / `uninstall-windows.ps1` 默认只移除 SKILL 并比对共享副本哈希，安全保留仓库源码、`.knowledge-graph`、OpenViking 索引与 `skill-backups/`；移除虚拟环境需显式加 `--remove-runtime` / `-RemoveRuntime`，清理数据与凭据需双确认 `--purge-data --yes` / `-PurgeData -Yes`。
 
-### 7.4 SKILL 与部署/安装脚本全景文件解读（47 项发行文件）
+### 7.4 SKILL 与部署/安装脚本全景文件解读（48 项发行文件）
 
-发行归档共包含 **47 个文件**（`SKILL` 本体 29 个 + 根目录文档/整机部署 11 个 + `runtime/` 运行控制 7 个），职责分工如下：
+发行归档共包含 **48 个文件**（`SKILL` 本体 29 个 + 根目录文档/整机部署 12 个 + `runtime/` 运行控制 7 个），职责分工如下：
 
 #### (1) SKILL 主规范与参考手册（`10` 项）
 | 文件路径 | 定位与职责 |
 |---|---|
-| `openviking-graphify-code-retrieval/SKILL.md` | Agent 主提示规范（定稿 `5,044` 字符甜点区）：界定原生快路径 vs `ov_call` 路由，内联 4 个核心 JSON 调用模板、`Class.method` 锚点提示、`repository_layout` 边界及 `CONTEXT_READY`/`PARTIAL_FINAL` 收口要求。 |
+| `openviking-graphify-code-retrieval/SKILL.md` | Agent 主提示规范（`5,035` 字符精简甜点区）：界定原生快路径 vs `ov_call` 路由，拆分架构与调用双路由前置顺序，内联 4 个核心 JSON 调用模板、`Class.method` 锚点提示、`repository_layout` 边界及 `CONTEXT_READY`/`PARTIAL_FINAL` 收口要求。 |
 | `openviking-graphify-code-retrieval/references/routing-boundary.md` | 细化混合请求、未知入口与已知符号在不同参数开关下的路由判定边界。 |
 | `openviking-graphify-code-retrieval/references/platform-support.md` | 跨平台运行时与 OpenViking/Graphify 初始化、索引创建授权及增量更新协议。 |
 | `openviking-graphify-code-retrieval/references/language-support.md` | Python AST、13 族 Tree-sitter + `.vue/.svelte` SFC 及 C/C++/CUDA 预检支持范围清单。 |
@@ -296,13 +316,13 @@ OPENVIKING_TOOL_PROFILE=lazy bash ./openviking-graphify-code-retrieval/scripts/i
 | `openviking-graphify-code-retrieval/scripts/uninstall-opencode-tools.sh` | Linux/WSL 仅卸载本 SKILL 脚本：安全移除工具与备份受保护副本。 |
 | `deploy-windows.ps1` | 原生 Windows x64 整机部署：镜像安装依赖/OpenViking/OpenCode/SKILL，不覆盖已有 `ov.conf`/`opencode.jsonc`，可选方舟 Key 走 DPAPI 加密储存。 |
 | `deploy-linux.sh` | Linux x86_64 整机部署：配置虚拟环境、用户服务及 SKILL，保留既有厂商设定与 Agent 模型。 |
-| `verify-windows-deployment.ps1` | Windows 部署冒烟检查：无模型消耗验证服务健康、工具注册与 SKILL 可发现性。 |
-| `verify-linux-deployment.sh` | Linux 部署冒烟检查：等价于 Windows 版的零 Token 链路核验脚本。 |
+| `verify-windows-deployment.ps1` | Windows 部署冒烟检查：自动识别 `lazy`（`--tool ov_call`）或 `retrieval`（`--tool ov_begin`），无模型消耗验证服务健康、工具注册与 SKILL 可发现性。 |
+| `verify-linux-deployment.sh` | Linux 部署冒烟检查：自动识别 `lazy`/`retrieval` 双模式的零 Token 链路核验脚本。 |
 | `uninstall-windows.ps1` | Windows 整机分级卸载：默认只卸 SKILL；`-RemoveRuntime` 卸运行环境；`-PurgeData -Yes` 双确认清索引与凭据。 |
 | `uninstall-linux.sh` | Linux 整机分级卸载：等价于 `--remove-runtime` 与 `--purge-data --yes` 安全删减策略。 |
-| `validate-release.py` | 发版合规校验器：校对 31 项文件 SHA-256、凭据正则零命中、脚本契约及 47 文件归档白名单（拦截旧版发布说明）。 |
+| `validate-release.py` | 发版合规校验器：校对 清单文件的 SHA-256、凭据正则零命中、脚本契约及 48 文件归档白名单（拦截旧版发布说明）。 |
 
-#### (4) 常驻运行控制 `runtime/`（`7` 项）与根目录文档（`4` 项）
+#### (4) 常驻运行控制 `runtime/`（`7` 项）与根目录文档（`5` 项）
 | 文件路径 | 定位与职责 |
 |---|---|
 | `runtime/openviking-ready` / `runtime/openviking-ready.ps1` | Linux 与 Windows 服务就绪探针：拉起服务并连续两次探测本地健康端点，防止冷启动竞争。 |
@@ -310,9 +330,10 @@ OPENVIKING_TOOL_PROFILE=lazy bash ./openviking-graphify-code-retrieval/scripts/i
 | `runtime/openviking-code-runtime` / `runtime/openviking-code-runtime.ps1` | Linux 服务控制器（`start`/`status`/`stop`）及 Windows 下的 WSL2 Hidden 后台持久化管理脚本（不写开机自启）。 |
 | `runtime/openviking-code-keepalive` | 轻量休眠心跳脚本：配合 WSL2 控制器在终端关闭后保持后台服务不随会话退出。 |
 | `README.md` | 英文总览文档：快速介绍能力矩阵、无 SKILL vs 最新 SKILL A/B 结果、预算档位表及迁移边界。 |
-| `RELEASE-NOTES-V5.3.7.zh-CN.md` | `v5.3.7` 中文发行说明（ZIP 唯一允许携带的发行说明文件）。 |
+| `RELEASE-NOTES-V5.4.4.zh-CN.md` | `v5.4.4` 中文发行说明（ZIP 唯一允许携带的发行说明文件）。 |
 | `RELEASE-MANIFEST.json` | 发行版元信息清单：记录当前版本、`31` 项源码精确 SHA-256 哈希与全量验收摘要。 |
-| `TECHNICAL-WHITEPAPER.zh-CN.md` | 本中文全景技术白皮书，汇总架构原理、A/B 实测、评分规则、部署边界、术语解读与全 47 文件说明。 |
+| `TECHNICAL-WHITEPAPER.zh-CN.md` | 本中文全景技术白皮书，汇总架构原理、A/B 实测、评分规则、部署边界、术语解读与全 48 文件说明。 |
+| `LICENSE` | MIT 许可证。 |
 
 ---
 
@@ -334,9 +355,9 @@ OPENVIKING_TOOL_PROFILE=lazy bash ./openviking-graphify-code-retrieval/scripts/i
 | **Vue/Svelte SFC 行号掩码 (`_mask_sfc_to_script`)** | 把 `.vue`/`.svelte` 里的 HTML 模板和 CSS 样式替换为等行数空白，只保留 `<script>` 给 AST 解析 | 既避免模板标签把 JS 解析器弄晕，又确保解析出的行号与原文件完全一致 |
 | **Tree-sitter 错误恢复 & AC-02 预检** | 编辑器语法树遇到坏代码会强行拼残缺节点；AC-02 预检提前拦下坏文件并记入 `update-errors.jsonl` | 涵盖 Python AST、13 族 `ERROR/is_missing` 检查与 C/C++/CUDA 括号平衡（忽略未展开宏），实仓 3,326 文件 0 误报 |
 | **悬空边 (`dangling_links_pruned`)** | 被删文件或被隔离坏文件移出图谱后，原本连向它们的无效边 | 增量更新时自动裁剪所有悬空边，保持 `graph.json` 健康可查且未改文件节点 ID 100% 稳定 |
-| **Oracle Facts / 源码锚点 / 交替串行** | 事先人工核实的固定标准答案要点（46 项）与对应 `文件:行号` 证据（177 处），两臂同日交替串行测试 | 避免测试顺位、模型缓存或“只看字数不看对错”导致评测结果失真 |
-| **AC-01 语义模糊基准** | 在提问中刻意隐藏所有文件名和符号名，只描述功能行为的跨仓检索测试 | 验证语义向量首跳命中能力：双臂 24/24 零幻觉，千文件级大仓最高可省 **72.0%** 输入 Token |
+| **Oracle Facts / 源码锚点 / 交替串行** | 事先人工核实的固定标准答案要点（46 项）与对应 `文件:行号` 证据（177 处），两组同日交替串行测试 | 避免测试顺位、模型缓存或“只看字数不看对错”导致评测结果失真 |
+| **AC-01 语义模糊基准** | 在提问中刻意隐藏所有文件名和符号名，只描述功能行为的跨仓检索测试 | 验证语义向量首跳命中能力：两组 24/24 零幻觉，千文件级大仓最高可省 **72.0%** 输入 Token |
 
 ## 许可
 
-本仓库代码与文档采用 [MIT 许可](LICENSE)。OpenCode、OpenViking、Graphify 等依赖沿用各自许可。
+本仓库代码与文档采用 [MIT 许可](LICENSE)。OpenCode、OpenViking 和 Graphify 沿用各自许可。

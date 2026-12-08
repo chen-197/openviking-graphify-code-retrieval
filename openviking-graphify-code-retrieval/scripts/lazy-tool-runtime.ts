@@ -47,7 +47,7 @@ export const describe = tool({
 })
 
 export const call = tool({
-  description: 'Reuse delivered source. Batch missing known-file evidence with operation=ov_verify input={"items":[{"path":"src/file.py","literal":"anchor","context_lines":4},{"path":"src/other.py","start":10,"end":42}]}. Literal context_lines accepts 0–12. Use start/end for wider windows. Caller lookup: operation=ov_retrieve_symbol_context input={"symbols":["Owner.member"],"direction":"incoming","relations":["calls"]}. Topology: operation=ov_architecture_context input={"query":"repository topology"}. Omit an unknown root. Schema lookup: operation=ov_describe input={"operation":"ov_architecture_context"}.',
+  description: 'Primary FIRST call BEFORE glob/read for architecture, multi-module flow, or code-graph tasks. Reuse delivered source. Topology: operation=ov_architecture_context input={"query":"repository topology"}. Omit an unknown root. Caller lookup: operation=ov_retrieve_symbol_context input={"symbols":["Owner.member"],"direction":"incoming","relations":["calls"]}. Batch missing known-file evidence with operation=ov_verify input={"items":[{"path":"src/file.py","literal":"anchor","context_lines":4},{"path":"src/other.py","start":10,"end":42}]}. Literal context_lines accepts 0–12; start/end caps at 220 lines/item. Schema lookup: operation=ov_describe input={"operation":"ov_architecture_context"}.',
   args: {
     operation: tool.schema.enum([...operationIds, "ov_describe"]),
     input: tool.schema.record(tool.schema.string(), tool.schema.unknown())
@@ -62,10 +62,25 @@ export const call = tool({
     }
     const { id, implementation } = selectedOperation(args.operation)
     // Preserve declared defaults/types/bounds. The lazy facade additionally
-    // rejects unsupported fields instead of silently running another contract.
+    // rejects unsupported fields instead of silently running another contract,
+    // while unwrapping an accidental double-nested { operation, input } wrapper
+    // when the inner operation matches the selected outer operation.
+    let rawInput: Record<string, unknown> = args.input
+    if (
+      rawInput
+      && typeof rawInput === "object"
+      && !Array.isArray(rawInput)
+      && rawInput.operation === id
+      && rawInput.input
+      && typeof rawInput.input === "object"
+      && !Array.isArray(rawInput.input)
+      && Object.keys(rawInput).every((key) => key === "operation" || key === "input")
+    ) {
+      rawInput = rawInput.input as Record<string, unknown>
+    }
     let parsed: any
     try {
-      parsed = operationInputSchema(implementation).parse(args.input, {
+      parsed = operationInputSchema(implementation).parse(rawInput, {
         error: issue => issue.code === "unrecognized_keys"
           ? `Unsupported input fields for ${id}; use ov_call with operation=ov_describe input={"operation":"${id}"}.`
           : undefined,
@@ -90,9 +105,10 @@ export const call = tool({
     }
     await context.ask({ permission: id, patterns: ["*"], always: ["*"], metadata: { operation: id } })
     const output = await implementation.execute(parsed, context)
-    if (id !== "ov_retrieve_symbol_context" || typeof output !== "string") return output
+    if ((id !== "ov_retrieve_symbol_context" && id !== "ov_architecture_context") || typeof output !== "string") return output
     let packet: Record<string, any>
     try { packet = JSON.parse(output) } catch { return output }
+    if (id === "ov_architecture_context" && packet.routed_from !== "ov_architecture_context") return output
     const projected = deduplicateVerifiedRelationshipPacket(packet)
     if (projected === packet) return output
     const compacted = JSON.stringify(projected)

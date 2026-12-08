@@ -267,6 +267,7 @@ type SessionState = {
   semanticFindCircuitOpen: boolean
   indexedCandidateSummaries?: { root: string; query: string; worktree: string; sources: JsonObject[] }
   architectureBootstrapActive: boolean
+  activeSymbolRetrieval: boolean
 }
 
 const PROFILE_LIMITS: Record<BudgetProfile, Record<BudgetKey, number>> = {
@@ -411,6 +412,7 @@ function getState(context: any): SessionState {
     semanticFindFailures: 0,
     semanticFindCircuitOpen: false,
     architectureBootstrapActive: false,
+    activeSymbolRetrieval: false,
   }
   sessions.set(id, state)
   return state
@@ -1313,7 +1315,7 @@ function graphOwnerQualifiedAliases(graph: GraphIndex, node: GraphNode): string[
 
 async function graphQualifiedDefinition(name: string, root: string, worktree: string, preflight: JsonObject) {
   const qualification = name.match(qualifiedMethodName)
-  if (!qualification || preflight.available !== true || preflight.commit_match !== true || !preflight.graph_path) return undefined
+  if (!qualification || !isGraphUsableForNavigation(preflight) || !preflight.graph_path) return undefined
   const [, ownerName, memberName] = qualification
   try {
     const graph = await loadGraph(preflight.graph_path)
@@ -1326,6 +1328,17 @@ async function graphQualifiedDefinition(name: string, root: string, worktree: st
     const source = await readWorktreeSource(file, worktree)
     if (!source) return undefined
     const rows = splitSourceLines(source.content)
+    const staleSet = getStaleOverlayFileSet(preflight)
+    if (staleSet.has(safeRelativeSourcePath(file) ?? file)) {
+      const liveIdx = rows.findIndex((row) => definitionName(row, file) === memberName)
+      if (liveIdx < 0) return undefined
+      const liveLine = liveIdx + 1
+      return {
+        uri: `${root.replace(/\/$/, "")}/${file}`, line: liveLine, content: rows[liveIdx] ?? "",
+        repository_path: file, citation_status: "verified-worktree-file", source_origin: "worktree",
+        worktree_overlay: "live-disk-dirty-file",
+      }
+    }
     const declaration = rows[locator.line - 1] ?? ""
     if (definitionName(declaration, file) !== memberName
       || sourceDeclarationName(rows[owner.line - 1] ?? "", file) !== ownerName) return undefined
@@ -1455,16 +1468,37 @@ function graphTopicSignals(state: SessionState, candidate: JsonObject, anchorNam
   return { score, labels }
 }
 
-function pathSubsystem(value: unknown): string {
+export function pathSubsystem(value: unknown, subprojectRoots: readonly string[] = []): string {
   const file = String(value ?? "").replace(/\\/g, "/")
+  const normalizedRoots = [...new Set(subprojectRoots.map((r) => String(r).replace(/\\/g, "/").replace(/^\/+|\/+$/g, "")).filter((r) => r && r !== "."))]
+    .sort((a, b) => b.length - a.length)
+  for (const rootPrefix of normalizedRoots) {
+    if (file === rootPrefix || file.startsWith(`${rootPrefix}/`)) return rootPrefix
+  }
   const parts = file.split("/").filter(Boolean)
   if (!parts.length) return "unknown"
+  if (/^(?:scripts|skills|deploy|tools|integrations|plugins|extensions|addons)$/i.test(parts[0])) {
+    return parts[0]
+  }
+  const leafIndex = parts.findIndex((part) => /^(?:extensions|plugins|addons|im_platforms)$/i.test(part))
+  if (leafIndex > 0) {
+    return parts.slice(0, leafIndex + 1).join("/")
+  }
   if (parts[0] === "tests") return parts.slice(0, 3).join("/")
+  if (
+    parts.length >= 4
+    && (
+      (/^(?:src|lib|pkg|internal|app)$/i.test(parts[0]) && /^(?:lib|app|api|core|server|modules|domains|services|features|packages)$/i.test(parts[1]))
+      || /^(?:gateway|server|runtime|core|agents|channels|engine|ingest|storage)$/i.test(parts[1])
+    )
+  ) {
+    return parts.slice(0, 3).join("/")
+  }
   return parts.slice(0, 2).join("/")
 }
 
-function graphSubsystem(node: GraphNode | undefined): string {
-  return pathSubsystem(node?.file ?? node?.path ?? node?.filepath ?? node?.source_file)
+function graphSubsystem(node: GraphNode | undefined, subprojectRoots: readonly string[] = []): string {
+  return pathSubsystem(node?.file ?? node?.path ?? node?.filepath ?? node?.source_file, subprojectRoots)
 }
 
 function graphAnchorNode(graph: GraphIndex, name: string): GraphNode | undefined {
@@ -1669,6 +1703,755 @@ function deriveComponentsFromQuery(query: string, graph: GraphIndex): {
   return { components, unmatchedClauses }
 }
 
+export function filterSecondarySubprojectRoots(
+  graph: GraphIndex,
+  rawSubprojectRoots: readonly string[] = [],
+): string[] {
+  const normalized = [...new Set(
+    rawSubprojectRoots
+      .map((r) => String(r).replace(/\\/g, "/").replace(/^\/+|\/+$/g, ""))
+      .filter((r) => r && r !== "."),
+  )]
+  if (!normalized.length) return []
+  const implFiles = [...graph.sourceFiles]
+    .map((f) => String(f).replace(/\\/g, "/"))
+    .filter((f) => isImplementationSourcePath(f))
+  if (!implFiles.length) return normalized
+  return normalized.filter((rootPrefix) => {
+    let owned = 0
+    for (const file of implFiles) {
+      if (file === rootPrefix || file.startsWith(`${rootPrefix}/`)) owned += 1
+    }
+    return owned / implFiles.length < 0.35
+  })
+}
+
+export function buildCoreBackboneMap(
+  graph: GraphIndex,
+  deliveredPaths: ReadonlySet<string>,
+  subprojectRoots: readonly string[] = [],
+  limit = 10,
+): Array<{ path: string; symbol: string; line: number; degree: number }> {
+  const effectiveSubprojectRoots = filterSecondarySubprojectRoots(graph, subprojectRoots)
+  const bestByFile = new Map<string, { path: string; symbol: string; line: number; degree: number; score: number; subsystem: string }>()
+  for (const node of graph.nodes.values()) {
+    const summary = graphNodeSummary(node)
+    const name = String(summary?.name ?? "").replace(/^\.+/, "").replace(/\(\)$/, "")
+    const file = String(summary?.file ?? "").replace(/\\/g, "/")
+    if (!file || !name || !Number.isSafeInteger(summary?.line) || Number(summary?.line) < 1) continue
+    if (!isImplementationSourcePath(file)) continue
+    if (/(^|\/)tests?(\/|$)|unit_tests|\.spec\.|\.test\./i.test(file)) continue
+    if (/(?:^|\/)(?:utils?|helpers?|constants?|types?|schemas?)(?:\/|\.)/i.test(file)) continue
+    if (isAuxiliaryArchitecturePath(file) || isUiPresentationPath(file) || isSecondarySubsystemPath(file) || graphPathIsGeneratedOrVendored(file)) continue
+    if (effectiveSubprojectRoots.some((r) => file === r || file.startsWith(`${r}/`))) continue
+    if (deliveredPaths.has(file)) continue
+    if (name.length <= 3) continue
+    if (/(Request|Response|Error|Config|Schema|Payload|Options|State|Type|Meta|Def|Snapshot|Record|Model|Entity|Dto|DTO|Method|Enum|Event|Params|Args|Input|Output|Status|Context)$/i.test(name)) continue
+    if (!architectureSeedNameEligible({
+      name,
+      file,
+      kind: summary?.kind,
+      line: summary?.line,
+      origin: node._origin,
+      callable: node._callable,
+      callableClass: node._callable_class,
+    })) continue
+    const degree = (graph.outgoing.get(node.id)?.length ?? 0) + (graph.incoming.get(node.id)?.length ?? 0)
+    const architectureRole = /(Runtime|Server|Manager|Runner|Toolkit|Service|Router|Registry|Controller|Engine|Builder|Adapter|Channel|Client|Application|App|Consumer|Pipeline|Coordinator|Orchestrator|Provider|Store|Handler|Gateway|Executor|Dispatcher|Scheduler|Collector|Evaluator)$/i.test(name) ? 1 : 0
+    const entrypoint = /(^|\/)(main|index|app|server|cli|router|manager|registry|gateway|runtime|service|handler|consumer|engine|storage|pipeline|orchestrator|evaluator)([._/-]|$)/i.test(file) ? 1 : 0
+    const architectureFunction = /^(?:append|build|consume|create|evaluate|get|handle|ingest|load|parse|process|read|register|resolve|run|save|start|write)[A-Z][A-Za-z0-9_$]*$/.test(name) ? 1 : 0
+    const score = Math.min(degree, 120) + entrypoint * 45 + architectureRole * 50 + architectureFunction * 20
+    const prev = bestByFile.get(file)
+    if (!prev || score > prev.score || (score === prev.score && degree > prev.degree)) {
+      bestByFile.set(file, {
+        path: file,
+        symbol: name,
+        line: Number(summary!.line),
+        degree,
+        score,
+        subsystem: pathSubsystem(file, effectiveSubprojectRoots),
+      })
+    }
+  }
+  const ranked = [...bestByFile.values()].sort((a, b) =>
+    b.score - a.score || b.degree - a.degree || a.path.localeCompare(b.path),
+  )
+  const subsystemCounts = new Map<string, number>()
+  const picked: Array<{ path: string; symbol: string; line: number; degree: number }> = []
+  for (const item of ranked) {
+    if (picked.length >= limit) break
+    const count = subsystemCounts.get(item.subsystem) ?? 0
+    if (count >= 2) continue
+    subsystemCounts.set(item.subsystem, count + 1)
+    picked.push({ path: item.path, symbol: item.symbol, line: item.line, degree: item.degree })
+  }
+  if (picked.length < limit) {
+    const pickedPaths = new Set(picked.map((p) => p.path))
+    for (const item of ranked) {
+      if (picked.length >= limit) break
+      if (pickedPaths.has(item.path)) continue
+      picked.push({ path: item.path, symbol: item.symbol, line: item.line, degree: item.degree })
+    }
+  }
+  return picked
+}
+
+export function buildSecondarySubsystemsSummary(
+  repositoryLayout: { directories?: readonly string[]; subproject_manifests?: readonly string[] } | undefined,
+  graph: GraphIndex,
+  subprojectRoots: readonly string[] = [],
+  limit = 10,
+): string[] {
+  const effectiveSubprojects = filterSecondarySubprojectRoots(graph, subprojectRoots)
+  const noiseRe = /(?:^|\/)(?:tests?|__tests__|unit_tests|docs?|mock|mocks|fixtures?|benchmarks?|bench|examples?|samples?|demos?|third_party|vendor|node_modules|\.doc_[^/]+)(?:\/|$)/i
+  const uiCounts = new Map<string, number>()
+  const subCounts = new Map<string, number>()
+  const secCounts = new Map<string, number>()
+
+  for (const rawFile of graph.sourceFiles) {
+    const file = String(rawFile ?? "").replace(/\\/g, "/").replace(/^\/+/, "")
+    if (!file || noiseRe.test(file) || !isImplementationSourcePath(file)) continue
+    const parts = file.split("/").filter(Boolean)
+    if (parts.length < 2) continue
+    const frontendIdx = parts.findIndex((part) => /^frontend$/i.test(part))
+    if (frontendIdx > 0) {
+      const root = parts.slice(0, frontendIdx + 1).join("/")
+      uiCounts.set(root, (uiCounts.get(root) ?? 0) + 1)
+    } else if (parts[0] === "src" && parts[1] === "app" && parts[2]?.startsWith("(")) {
+      const root = parts.slice(0, 3).join("/")
+      uiCounts.set(root, (uiCounts.get(root) ?? 0) + 1)
+    } else if (parts[0] === "src" && parts[1] === "components") {
+      uiCounts.set("src/components", (uiCounts.get("src/components") ?? 0) + 1)
+    }
+
+    const matchingSub = effectiveSubprojects.find((r) => file === r || file.startsWith(`${r}/`))
+    if (matchingSub && !noiseRe.test(matchingSub) && !/\/rails\/|\/design_rail\//i.test(matchingSub)) {
+      subCounts.set(matchingSub, (subCounts.get(matchingSub) ?? 0) + 1)
+    }
+    const secIdx = parts.findIndex((part) => /^(?:tools|integrations|scripts|skills|deploy|extensions|plugins|addons|im_platforms)$/i.test(part))
+    if (secIdx === 0 || (secIdx === 1 && !/^(?:src|app|lib|api)$/i.test(parts[0]))) {
+      const root = parts.slice(0, secIdx + 1).join("/")
+      if (!noiseRe.test(root)) secCounts.set(root, (secCounts.get(root) ?? 0) + 1)
+    }
+  }
+
+  for (const sub of effectiveSubprojects) {
+    if (sub && !noiseRe.test(sub) && !/\/rails\/|\/design_rail\//i.test(sub) && !subCounts.has(sub)) subCounts.set(sub, 1)
+  }
+  for (const dir of repositoryLayout?.directories ?? []) {
+    const d = String(dir ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "")
+    if (!d || noiseRe.test(d)) continue
+    if (/^(?:integrations|agent_ras|agent_fault_injection|scripts|skills|deploy|tools)$/i.test(d) && !secCounts.has(d)) {
+      secCounts.set(d, 1)
+    }
+  }
+
+  const uiSorted = [...uiCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([dir]) => dir)
+  const uiSet = new Set(uiSorted)
+  const subSorted = [...subCounts.entries()]
+    .filter(([dir]) => !uiSet.has(dir))
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([dir]) => dir)
+  const secRaw = [...secCounts.entries()]
+    .filter(([dir]) => !uiSet.has(dir))
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([dir]) => dir)
+  const subSet = new Set(subSorted)
+  const secFiltered = secRaw.filter((dir) => !subSet.has(dir) && !subSorted.some((s) => s.startsWith(`${dir}/`) || dir.startsWith(`${s}/`)))
+
+  const out: string[] = []
+  const seen = new Set<string>()
+  const pushUnique = (dir: string) => {
+    if (seen.has(dir) || out.length >= limit) return
+    seen.add(dir)
+    out.push(dir)
+  }
+  for (const dir of uiSorted.slice(0, Math.min(3, uiSorted.length))) pushUnique(dir)
+  for (const dir of subSorted.slice(0, Math.min(5, subSorted.length))) pushUnique(dir)
+  for (const dir of secFiltered) pushUnique(dir)
+  return out
+}
+
+function nonStructuralOutDegree(graph: GraphIndex, nodeId: string): number {
+  return (graph.outgoing.get(nodeId) ?? []).filter((e) => {
+    const r = String(e.relation ?? e.type ?? "").toLowerCase()
+    return r !== "contains" && r !== "inherits" && r !== "method"
+  }).length
+}
+
+export function buildImportedSiblingCallees(
+  graph: GraphIndex,
+  deliveredPaths: readonly string[],
+  limit = 6,
+): Array<{ path: string; symbol?: string; line?: number; relation: string; out_degree?: number }> {
+  const delivered = new Set(
+    deliveredPaths
+      .map((p) => safeRelativeSourcePath(p) ?? String(p ?? "").replace(/\\/g, "/").replace(/^\.\//, ""))
+      .filter(Boolean),
+  )
+  if (!delivered.size) return []
+  const bestByPath = new Map<string, {
+    path: string
+    symbol?: string
+    line?: number
+    relation: string
+    out_degree?: number
+    score: number
+  }>()
+  for (const [nodeId, node] of graph.nodes.entries()) {
+    const sourceFile = safeRelativeSourcePath(graphNodeSummary(node)?.file)
+    if (!sourceFile || !delivered.has(sourceFile)) continue
+    const sourceDir = path.posix.dirname(sourceFile)
+    for (const edge of graph.outgoing.get(nodeId) ?? []) {
+      const relation = String(edge.relation ?? edge.type ?? "").toLowerCase()
+      if (relation !== "calls" && relation !== "imports" && relation !== "imports_from") continue
+      const target = graph.nodes.get(String(edge.target ?? ""))
+      const summary = graphNodeSummary(target)
+      const targetPath = safeRelativeSourcePath(summary?.file)
+      if (!targetPath || delivered.has(targetPath)) continue
+      if (path.posix.dirname(targetPath) !== sourceDir) continue
+      if (!isImplementationSourcePath(targetPath)) continue
+      if (/(^|\/)(?:__init__\.)/i.test(targetPath)) continue
+      if (/(^|\/)tests?(\/|$)|unit_tests|\.spec\.|\.test\./i.test(targetPath)) continue
+      if (/(?:^|\/)(?:utils?|helpers?|constants?|types?|schemas?)(?:\/|\.)/i.test(targetPath)) continue
+      if (graphPathIsGeneratedOrVendored(targetPath)) continue
+      const kind = String(summary?.kind ?? "").toLowerCase()
+      const line = Number.isSafeInteger(summary?.line) ? Number(summary!.line) : undefined
+      const isCallable = Boolean(line && line > 1 && kind !== "module" && kind !== "file")
+      const outDegree = target ? nonStructuralOutDegree(graph, target.id) : 0
+      const relWeight = relation === "calls" ? 2 : (relation === "imports" ? 1 : 0)
+      const score = (isCallable ? 100 : 0) + Math.min(50, outDegree * 5) + relWeight * 4
+      const symbolName = isCallable && summary?.name ? String(summary.name).replace(/\(\)$/, "") : undefined
+      const prev = bestByPath.get(targetPath)
+      if (!prev || score > prev.score || (score === prev.score && (line ?? 0) > (prev.line ?? 0))) {
+        bestByPath.set(targetPath, {
+          path: targetPath,
+          ...(symbolName ? { symbol: symbolName } : {}),
+          ...(isCallable && line ? { line } : {}),
+          relation,
+          ...(isCallable && outDegree > 0 ? { out_degree: outDegree } : {}),
+          score,
+        })
+      }
+    }
+  }
+  return [...bestByPath.values()]
+    .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
+    .slice(0, limit)
+    .map(({ score: _score, ...entry }) => entry)
+}
+
+export function resolveSiblingThinWrapperDelegate(
+  graph: GraphIndex,
+  siblingPath: string,
+  wrapperLine: number,
+  wrapperBody: string,
+  wrapperStart: number,
+  wrapperEnd: number,
+): { symbol: string; line: number } | undefined {
+  if ((wrapperEnd - wrapperStart + 1) > 35) return undefined
+  const normalizedPath = safeRelativeSourcePath(siblingPath)
+  if (!normalizedPath) return undefined
+  let wrapperNode: GraphNode | undefined
+  for (const node of graph.nodes.values()) {
+    const summary = graphNodeSummary(node)
+    if (safeRelativeSourcePath(summary?.file) === normalizedPath && summary?.line === wrapperLine) {
+      wrapperNode = node
+      break
+    }
+  }
+  if (!wrapperNode) return undefined
+
+  const candidates: Array<{ symbol: string; line: number; score: number }> = []
+  for (const edge of graph.outgoing.get(wrapperNode.id) ?? []) {
+    const relation = String(edge.relation ?? edge.type ?? "").toLowerCase()
+    if (relation !== "calls") continue
+    const target = graph.nodes.get(String(edge.target ?? ""))
+    const targetSummary = graphNodeSummary(target)
+    if (!target || safeRelativeSourcePath(targetSummary?.file) !== normalizedPath) continue
+    const rawName = String(targetSummary?.name ?? "").replace(/\(\)$/, "")
+    if (!rawName) continue
+    const targetEdges = graph.outgoing.get(target.id) ?? []
+    const childMethodEdges = targetEdges.filter((e) => {
+      const r = String(e.relation ?? e.type ?? "").toLowerCase()
+      return r === "method" || r === "contains"
+    })
+    const isClassTarget = target._callable_class === true || childMethodEdges.length > 0
+    if (isClassTarget) {
+      const chained = wrapperBody.match(
+        new RegExp(`\\b${regexLiteral(rawName)}\\s*\\([\\s\\S]{0,200}?\\)\\s*\\.\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*\\(`, "m"),
+      )
+      const childNodes = childMethodEdges
+        .map((e) => {
+          const child = graph.nodes.get(String(e.target ?? ""))
+          const childSummary = graphNodeSummary(child)
+          const clean = String(childSummary?.name ?? "").replace(/^\.|\(\)$/g, "")
+          const cLine = childSummary?.line
+          return child && clean && Number.isSafeInteger(cLine) && (cLine! < wrapperStart || cLine! > wrapperEnd)
+            ? { child, clean, line: cLine!, outDeg: nonStructuralOutDegree(graph, child.id) }
+            : undefined
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      if (chained?.[1]) {
+        const matched = childNodes.find((c) => c.clean === chained[1])
+        if (matched) {
+          candidates.push({ symbol: `${rawName}.${matched.clean}`, line: matched.line, score: 1000 + matched.outDeg })
+          continue
+        }
+      }
+      const bestNonDunder = childNodes
+        .filter((c) => !c.clean.startsWith("__"))
+        .sort((a, b) => b.outDeg - a.outDeg || a.line - b.line)[0]
+      if (bestNonDunder) {
+        candidates.push({ symbol: `${rawName}.${bestNonDunder.clean}`, line: bestNonDunder.line, score: 500 + bestNonDunder.outDeg })
+      }
+      continue
+    }
+    const tLine = targetSummary?.line
+    if (!Number.isSafeInteger(tLine) || tLine! <= 1 || (tLine! >= wrapperStart && tLine! <= wrapperEnd)) continue
+    if (!new RegExp(`\\b${regexLiteral(rawName)}\\s*\\(`).test(wrapperBody)) continue
+    candidates.push({ symbol: rawName, line: tLine!, score: 200 + nonStructuralOutDegree(graph, target.id) })
+  }
+  const best = candidates.sort((a, b) => b.score - a.score || a.line - b.line)[0]
+  return best ? { symbol: best.symbol, line: best.line } : undefined
+}
+
+export function buildDelegatePeerMethods(
+  graph: GraphIndex,
+  siblingPath: string,
+  delegateSymbol: string,
+  delegateLine: number,
+  deliveredRanges: ReadonlyArray<{ start: number; end: number }>,
+  limit = 6,
+): Array<{ symbol: string; line: number; relation: string }> {
+  const normalizedPath = safeRelativeSourcePath(siblingPath)
+  if (!normalizedPath) return []
+  const isDelivered = (line: number) => deliveredRanges.some((r) => line >= r.start && line <= r.end)
+  const parts = String(delegateSymbol ?? "").split(/::|[.#]/).filter(Boolean)
+  const ownerHint = parts.length > 1 ? parts[0].toLowerCase() : ""
+
+  let delegateNode: GraphNode | undefined
+  let ownerNode: GraphNode | undefined
+  const sameFileNodes: Array<{ id: string; node: GraphNode; clean: string; rawName: string; line?: number; kind: string }> = []
+  for (const node of graph.nodes.values()) {
+    const summary = graphNodeSummary(node)
+    if (safeRelativeSourcePath(summary?.file) !== normalizedPath) continue
+    const rawName = String(summary?.name ?? "").replace(/^\.|\(\)$/g, "")
+    const clean = rawName.toLowerCase()
+    const line = Number.isSafeInteger(summary?.line) ? Number(summary!.line) : undefined
+    const kind = String(summary?.kind ?? "").toLowerCase()
+    sameFileNodes.push({ id: node.id, node, clean, rawName, line, kind })
+    if (line === delegateLine) delegateNode = node
+    if (ownerHint && clean === ownerHint) ownerNode = node
+  }
+  if (!ownerNode && delegateNode) {
+    for (const edge of graph.incoming.get(delegateNode.id) ?? []) {
+      const r = String(edge.relation ?? edge.type ?? "").toLowerCase()
+      if (r !== "method" && r !== "contains") continue
+      const src = graph.nodes.get(String(edge.source ?? ""))
+      const srcSummary = graphNodeSummary(src)
+      if (src && safeRelativeSourcePath(srcSummary?.file) === normalizedPath) {
+        ownerNode = src
+        break
+      }
+    }
+  }
+
+  const bestByLine = new Map<number, { symbol: string; line: number; relation: string; score: number }>()
+  const consider = (line: number | undefined, symbol: string, relation: string, score: number) => {
+    if (!line || line <= 1 || isDelivered(line)) return
+    const prev = bestByLine.get(line)
+    if (!prev || score > prev.score) {
+      bestByLine.set(line, { symbol, line, relation, score })
+    }
+  }
+
+  if (delegateNode) {
+    for (const edge of graph.outgoing.get(delegateNode.id) ?? []) {
+      const r = String(edge.relation ?? edge.type ?? "").toLowerCase()
+      if (r !== "calls" && r !== "references") continue
+      const target = graph.nodes.get(String(edge.target ?? ""))
+      const tSummary = graphNodeSummary(target)
+      if (!target || safeRelativeSourcePath(tSummary?.file) !== normalizedPath) continue
+      const tName = String(tSummary?.name ?? "").replace(/^\.|\(\)$/g, "")
+      if (!tName || /^__.*__$/.test(tName)) continue
+      const tLine = Number.isSafeInteger(tSummary?.line) ? Number(tSummary!.line) : undefined
+      if (!tLine || tLine === delegateLine) continue
+      const inDeg = (graph.incoming.get(target.id) ?? []).length
+      const outDeg = nonStructuralOutDegree(graph, target.id)
+      const isPublicOrRich = !tName.startsWith("_") || target._callable_class === true || inDeg >= 2 || outDeg >= 2
+      const base = isPublicOrRich ? 300 : 200
+      consider(tLine, tName, `delegate-${r}`, base + Math.min(80, inDeg * 10) + Math.min(40, outDeg * 4))
+    }
+  }
+
+  if (ownerNode) {
+    const ownerName = String(graphNodeSummary(ownerNode)?.name ?? "").replace(/^\.|\(\)$/g, "") || parts[0] || ""
+    for (const edge of graph.outgoing.get(ownerNode.id) ?? []) {
+      const r = String(edge.relation ?? edge.type ?? "").toLowerCase()
+      if (r !== "method" && r !== "contains") continue
+      const child = graph.nodes.get(String(edge.target ?? ""))
+      const cSummary = graphNodeSummary(child)
+      if (!child || safeRelativeSourcePath(cSummary?.file) !== normalizedPath) continue
+      const cName = String(cSummary?.name ?? "").replace(/^\.|\(\)$/g, "")
+      if (!cName || /^__.*__$/.test(cName)) continue
+      const cLine = Number.isSafeInteger(cSummary?.line) ? Number(cSummary!.line) : undefined
+      if (!cLine || cLine === delegateLine) continue
+      const inDeg = (graph.incoming.get(child.id) ?? []).length
+      const outDeg = nonStructuralOutDegree(graph, child.id)
+      const label = ownerName ? `${ownerName}.${cName}` : cName
+      const base = !cName.startsWith("_") ? 400 : 240
+      consider(cLine, label, "peer-method", base + Math.min(100, inDeg * 20) + Math.min(40, outDeg * 4))
+    }
+  }
+
+  return [...bestByLine.values()]
+    .sort((a, b) => b.score - a.score || a.line - b.line)
+    .slice(0, limit)
+    .map(({ score: _score, ...entry }) => entry)
+}
+
+export interface ArchitectureFileOutlineEntry {
+  symbol: string
+  line: number
+  degree: number
+  kind: "class" | "method" | "function"
+}
+
+export interface ArchitectureFileOutline {
+  path: string
+  max_graph_line: number
+  unread_methods: ArchitectureFileOutlineEntry[]
+}
+
+const OUTLINE_BOILERPLATE_DUNDER = /^__(?:init|new|del|repr|str|eq|ne|lt|le|gt|ge|hash|bool|len|iter|next|enter|exit|aenter|aexit|slots|post_init)__$/i
+const OUTLINE_DATA_CONTAINER_SUFFIX = /(Request|Response|Error|Config|Schema|Payload|Options|Dimensions|State|Type|Meta|Def|Snapshot|Record|Model|Entity|Dto|DTO|Method|Enum|Event|Params|Args|Input|Output|Status|Context|Capture|Spec|Info|Result|Summary|Stats|Metrics|Entry|Item)$/i
+
+export function buildArchitectureFileOutlines(
+  graph: GraphIndex,
+  deliveredWindows: ReadonlyArray<{ repository_path?: unknown; start?: unknown; end?: unknown; returned_range?: { start?: unknown; end?: unknown } }>,
+  options?: { minMaxLine?: number; maxFiles?: number; perFileLimit?: number; excludePaths?: ReadonlySet<string> },
+): ArchitectureFileOutline[] {
+  const minMaxLine = options?.minMaxLine ?? 220
+  const maxFiles = options?.maxFiles ?? 8
+  const perFileLimit = options?.perFileLimit ?? 5
+  const excludePaths = options?.excludePaths ?? new Set<string>()
+
+  const deliveredOrder: string[] = []
+  const rangesByFile = new Map<string, Array<{ start: number; end: number }>>()
+  for (const w of deliveredWindows) {
+    const filePath = safeRelativeSourcePath(w?.repository_path)
+    if (!filePath || excludePaths.has(filePath)) continue
+    if (!rangesByFile.has(filePath)) {
+      rangesByFile.set(filePath, [])
+      deliveredOrder.push(filePath)
+    }
+    const start = Number(w?.start ?? w?.returned_range?.start)
+    const end = Number(w?.end ?? w?.returned_range?.end)
+    if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start) {
+      rangesByFile.get(filePath)!.push({ start, end })
+    }
+  }
+  if (deliveredOrder.length === 0) return []
+
+  const maxLineByFile = new Map<string, number>()
+  type RankedOutlineEntry = ArchitectureFileOutlineEntry & { score: number; isDataContainer: boolean }
+  const bestByFileAndLine = new Map<string, Map<number, RankedOutlineEntry>>()
+
+  for (const node of graph.nodes.values()) {
+    if (String(node.file_type ?? "").toLowerCase() === "rationale") continue
+    const summary = graphNodeSummary(node)
+    const filePath = safeRelativeSourcePath(summary?.file)
+    if (!filePath || !rangesByFile.has(filePath)) continue
+    const line = Number.isSafeInteger(summary?.line) ? Number(summary!.line) : undefined
+    if (!line || line <= 1) continue
+
+    maxLineByFile.set(filePath, Math.max(maxLineByFile.get(filePath) ?? 0, line))
+    const covered = rangesByFile.get(filePath)!.some((r) => line >= r.start && line <= r.end)
+    if (covered) continue
+
+    const cleanName = String(summary?.name ?? "").replace(/^\.|\(\)$/g, "").trim()
+    if (!cleanName || OUTLINE_BOILERPLATE_DUNDER.test(cleanName)) continue
+
+    let inDeg = 0
+    let ownerName = ""
+    for (const edge of graph.incoming.get(node.id) ?? []) {
+      const r = String(edge.relation ?? edge.type ?? "").toLowerCase()
+      if (r === "contains" || r === "method" || r === "rationale_for") {
+        if ((r === "method" || r === "contains") && !ownerName && edge.source !== node.id) {
+          const src = graph.nodes.get(String(edge.source ?? ""))
+          const srcSummary = graphNodeSummary(src)
+          if (src && (src._callable_class === true || /class/i.test(String(srcSummary?.kind ?? "")))
+            && safeRelativeSourcePath(srcSummary?.file) === filePath) {
+            ownerName = String(srcSummary?.name ?? "").replace(/^\.|\(\)$/g, "").trim()
+          }
+        }
+        continue
+      }
+      inDeg += 1
+    }
+    const outDeg = nonStructuralOutDegree(graph, node.id)
+    const degree = inDeg + outDeg
+    if (degree === 0) continue
+
+    const isClass = node._callable_class === true || /^class$/i.test(String(summary?.kind ?? ""))
+    const isDataContainer = isClass && (OUTLINE_DATA_CONTAINER_SUFFIX.test(cleanName) || outDeg < 2)
+    const hasOwner = Boolean(ownerName && ownerName.toLowerCase() !== cleanName.toLowerCase())
+    const displaySymbol = hasOwner && !cleanName.includes(".") ? `${ownerName}.${cleanName}` : cleanName
+    const score = isClass
+      ? isDataContainer
+        ? Math.min(inDeg, 10) * 0.5
+        : Math.min(inDeg, 60) + Math.min(outDeg, 20) * 3
+      : Math.min(outDeg, 20) * 3 + Math.min(inDeg, 15) * 2 + (!cleanName.startsWith("_") ? 2 : 0)
+    const kind: "class" | "method" | "function" = isClass ? "class" : hasOwner ? "method" : "function"
+
+    let lineMap = bestByFileAndLine.get(filePath)
+    if (!lineMap) {
+      lineMap = new Map()
+      bestByFileAndLine.set(filePath, lineMap)
+    }
+    const prev = lineMap.get(line)
+    if (!prev || score > prev.score) {
+      lineMap.set(line, { symbol: displaySymbol, line, degree, kind, score, isDataContainer })
+    }
+  }
+
+  const outlines: ArchitectureFileOutline[] = []
+  for (const filePath of deliveredOrder) {
+    const maxLine = maxLineByFile.get(filePath) ?? 0
+    if (maxLine < minMaxLine) continue
+    const lineMap = bestByFileAndLine.get(filePath)
+    if (!lineMap || lineMap.size === 0) continue
+    const entries = [...lineMap.values()]
+    const byScoreDesc = (a: RankedOutlineEntry, b: RankedOutlineEntry) => b.score - a.score || a.line - b.line
+    const methods = entries.filter((e) => e.kind !== "class").sort(byScoreDesc)
+    const primaryClasses = entries.filter((e) => e.kind === "class" && !e.isDataContainer).sort(byScoreDesc)
+    const fallbackContainers = entries.filter((e) => e.kind === "class" && e.isDataContainer).sort(byScoreDesc)
+
+    const picked: RankedOutlineEntry[] = []
+    if (primaryClasses.length > 0 && perFileLimit > 1) {
+      picked.push(primaryClasses[0])
+    } else if (primaryClasses.length > 0 && methods.length === 0) {
+      picked.push(primaryClasses[0])
+    }
+    for (const m of methods) {
+      if (picked.length >= perFileLimit) break
+      picked.push(m)
+    }
+    for (const c of primaryClasses.slice(picked.includes(primaryClasses[0]) ? 1 : 0)) {
+      if (picked.length >= perFileLimit) break
+      picked.push(c)
+    }
+    for (const fc of fallbackContainers) {
+      if (picked.length >= perFileLimit) break
+      picked.push(fc)
+    }
+
+    const unread = picked.map(({ score: _score, isDataContainer: _dc, ...entry }) => entry)
+    if (unread.length > 0) {
+      outlines.push({ path: filePath, max_graph_line: maxLine, unread_methods: unread })
+    }
+    if (outlines.length >= maxFiles) break
+  }
+  return outlines
+}
+
+export interface DelegateHeadTailPlan {
+  headStart: number
+  headEnd: number
+  tailStart?: number
+  tailEnd?: number
+  hasUnreadMiddle: boolean
+  unreadRange?: string
+  remainingLines: number
+  tailPreviewRange?: string
+}
+
+export function computeDelegateHeadTailPlan(
+  dStart: number,
+  dDeclEnd: number | undefined,
+  totalLines: number,
+): DelegateHeadTailPlan {
+  const effectiveDeclEnd = dDeclEnd && dDeclEnd >= dStart ? Math.min(totalLines, dDeclEnd) : undefined
+  if (!effectiveDeclEnd) {
+    return {
+      headStart: dStart,
+      headEnd: Math.min(totalLines, dStart + 79),
+      hasUnreadMiddle: false,
+      remainingLines: 0,
+    }
+  }
+  if (effectiveDeclEnd - dStart + 1 <= 100) {
+    return {
+      headStart: dStart,
+      headEnd: effectiveDeclEnd,
+      hasUnreadMiddle: false,
+      remainingLines: 0,
+    }
+  }
+  const headEnd = Math.min(totalLines, dStart + 64)
+  const tailEnd = effectiveDeclEnd
+  const tailStart = Math.max(headEnd + 1, tailEnd - 34)
+  const gapStart = headEnd + 1
+  const gapEnd = tailStart - 1
+  if (gapEnd >= gapStart) {
+    return {
+      headStart: dStart,
+      headEnd,
+      tailStart,
+      tailEnd,
+      hasUnreadMiddle: true,
+      unreadRange: `${gapStart}-${gapEnd}`,
+      remainingLines: gapEnd - gapStart + 1,
+      tailPreviewRange: `${tailStart}-${tailEnd}`,
+    }
+  }
+  return {
+    headStart: dStart,
+    headEnd: tailEnd,
+    hasUnreadMiddle: false,
+    remainingLines: 0,
+  }
+}
+
+export function isGraphUsableForNavigation(preflight: JsonObject | undefined): boolean {
+  if (!preflight || preflight.available !== true) return false
+  return preflight.commit_match === true || preflight.partial_overlay?.eligible === true
+}
+
+export function getStaleOverlayFileSet(preflight: JsonObject | undefined): Set<string> {
+  if (!preflight || preflight.commit_match === true || preflight.partial_overlay?.eligible !== true) {
+    return new Set<string>()
+  }
+  const raw = Array.isArray(preflight.partial_overlay?.stale_files) ? preflight.partial_overlay.stale_files : []
+  return new Set(
+    raw
+      .map((item: unknown) => safeRelativeSourcePath(item) ?? String(item ?? "").replace(/\\/g, "/").replace(/^\.\//, ""))
+      .filter(Boolean),
+  )
+}
+
+export function buildCrossFileEntryCallers(
+  graph: GraphIndex,
+  symbolSummaries: readonly JsonObject[],
+  deliveredPaths: readonly string[],
+  query = "",
+  limit = 6,
+): Array<{ path: string; symbol?: string; line?: number; relation: string; via?: string }> {
+  const firstDef = symbolSummaries[0]?.definitions?.[0]
+  const defFile = safeRelativeSourcePath(firstDef?.repository_path) ?? safeRelativeSourcePath(deliveredPaths[0])
+  if (!defFile) return []
+  const delivered = new Set(
+    deliveredPaths
+      .map((p) => safeRelativeSourcePath(p) ?? String(p ?? "").replace(/\\/g, "/").replace(/^\.\//, ""))
+      .filter(Boolean),
+  )
+  const symText = String(symbolSummaries[0]?.symbol ?? "").trim()
+  const defLine = Number.isSafeInteger(firstDef?.line) ? Number(firstDef.line) : undefined
+  const splitParts = symText.split(/::|[.#/]/).filter(Boolean)
+  const memberName = (splitParts.at(-1) ?? symText).replace(/\(\)$/, "").toLowerCase()
+  const ownerPrefix = splitParts.length > 1 ? splitParts[0].toLowerCase() : ""
+
+  const targetTiers = new Map<string, { tier: number; via: string }>()
+  const tier3Ids = new Set<string>()
+  const defFileNodes: Array<{ id: string; node: GraphNode; clean: string; line?: number; kind: string }> = []
+  for (const node of graph.nodes.values()) {
+    const summary = graphNodeSummary(node)
+    if (safeRelativeSourcePath(summary?.file) !== defFile) continue
+    const clean = String(summary?.name ?? "").replace(/^\.|\(\)$/g, "").toLowerCase()
+    const line = Number.isSafeInteger(summary?.line) ? Number(summary!.line) : undefined
+    const kind = String(summary?.kind ?? "").toLowerCase()
+    defFileNodes.push({ id: node.id, node, clean, line, kind })
+    if ((defLine && line === defLine) || (memberName && clean === memberName)) {
+      targetTiers.set(node.id, { tier: 3, via: "target" })
+      tier3Ids.add(node.id)
+    } else if (kind === "file" || kind === "module" || clean === path.posix.basename(defFile).toLowerCase()) {
+      targetTiers.set(node.id, { tier: 1, via: "module" })
+    }
+  }
+  const tier2Ids = new Set<string>()
+  for (const entry of defFileNodes) {
+    if (tier3Ids.has(entry.id)) continue
+    const ownsTier3 = (graph.outgoing.get(entry.id) ?? []).some((e) => {
+      const r = String(e.relation ?? e.type ?? "").toLowerCase()
+      return (r === "method" || r === "contains") && tier3Ids.has(String(e.target ?? ""))
+    })
+    if (ownsTier3 || (ownerPrefix && entry.clean === ownerPrefix)) {
+      targetTiers.set(entry.id, { tier: 2, via: "owner-class" })
+      tier2Ids.add(entry.id)
+    }
+  }
+  if (tier2Ids.size > 0) {
+    for (const entry of defFileNodes) {
+      if (targetTiers.get(entry.id)?.tier && targetTiers.get(entry.id)!.tier >= 2) continue
+      const touchesOwner = (graph.outgoing.get(entry.id) ?? []).some((e) => {
+        const r = String(e.relation ?? e.type ?? "").toLowerCase()
+        return (r === "calls" || r === "references") && tier2Ids.has(String(e.target ?? ""))
+      })
+      if (touchesOwner) targetTiers.set(entry.id, { tier: 2, via: "accessor" })
+    }
+  }
+  if (!targetTiers.size) return []
+
+  const tokenSet = new Set(
+    `${symText} ${query}`
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 4),
+  )
+  const bestByPath = new Map<string, {
+    path: string
+    symbol?: string
+    line?: number
+    relation: string
+    via: string
+    score: number
+  }>()
+  for (const [targetId, info] of targetTiers.entries()) {
+    for (const edge of graph.incoming.get(targetId) ?? []) {
+      const relation = String(edge.relation ?? edge.type ?? "").toLowerCase()
+      if (relation !== "calls" && relation !== "references" && relation !== "imports" && relation !== "imports_from") continue
+      const src = graph.nodes.get(String(edge.source ?? ""))
+      const summary = graphNodeSummary(src)
+      const srcPath = safeRelativeSourcePath(summary?.file)
+      if (!srcPath || srcPath === defFile || delivered.has(srcPath)) continue
+      if (!isImplementationSourcePath(srcPath)) continue
+      if (/(^|\/)(?:__init__\.)/i.test(srcPath)) continue
+      if (/(^|\/)tests?(\/|$)|unit_tests|\.spec\.|\.test\./i.test(srcPath)) continue
+      if (graphPathIsGeneratedOrVendored(srcPath)) continue
+      const kind = String(summary?.kind ?? "").toLowerCase()
+      const line = Number.isSafeInteger(summary?.line) ? Number(summary!.line) : undefined
+      const isCallable = Boolean(line && line > 1 && kind !== "module" && kind !== "file")
+      const cleanSym = summary?.name ? String(summary.name).replace(/^\.|\(\)$/g, "") : undefined
+      const symLower = (cleanSym ?? "").toLowerCase()
+      let tokenMatches = 0
+      for (const tok of tokenSet) {
+        if (symLower.includes(tok)) tokenMatches += 1
+      }
+      const entryPathBonus = /(?:^|\/)(?:api|routes?|handlers?|controllers?|tools?|toolkits?|cli|main|server|gateway|endpoints?|commands?|views?|skills?)(?:\/|_|\.)/i.test(srcPath) ? 40 : 0
+      const relBonus = relation === "calls" ? 30 : (relation === "references" ? 15 : 5)
+      const score = entryPathBonus + relBonus + (isCallable ? 20 : 0) + info.tier * 15 + Math.min(30, tokenMatches * 10)
+      const prev = bestByPath.get(srcPath)
+      if (!prev || score > prev.score || (score === prev.score && (line ?? Number.MAX_SAFE_INTEGER) < (prev.line ?? Number.MAX_SAFE_INTEGER))) {
+        bestByPath.set(srcPath, {
+          path: srcPath,
+          ...(isCallable && cleanSym ? { symbol: cleanSym } : {}),
+          ...(isCallable && line ? { line } : {}),
+          relation,
+          via: info.via,
+          score,
+        })
+      }
+    }
+  }
+  return [...bestByPath.values()]
+    .sort((a, b) => b.score - a.score || (a.line ?? Number.MAX_SAFE_INTEGER) - (b.line ?? Number.MAX_SAFE_INTEGER) || a.path.localeCompare(b.path))
+    .slice(0, limit)
+    .map(({ score: _score, ...entry }) => entry)
+}
+
 export async function architectureSeedCandidates(
   state: SessionState,
   graph: GraphIndex,
@@ -1676,7 +2459,9 @@ export async function architectureSeedCandidates(
   query: string,
   limit: number,
   includeRequiredTopics = true,
+  subprojectRoots: readonly string[] = [],
 ) {
+  const effectiveSubprojectRoots = filterSecondarySubprojectRoots(graph, subprojectRoots)
   const directory = path.dirname(graphPath)
   const [analysis, domains] = await Promise.all([
     optionalJsonFile(path.join(directory, "analysis.json")),
@@ -1687,6 +2472,7 @@ export async function architectureSeedCandidates(
     "project", "repository", "script", "scripts", "subsystem", "subsystems",
   ])
   const combinedQuery = includeRequiredTopics ? `${query} ${state.requiredTopics.join(" ")}` : query
+  const secondaryQueryRequested = /\b(?:frontend|web\s+ui|tui|plugin|extension|collector|script|skill)\b|前端|端侧|插件|扩展/i.test(combinedQuery)
   const explicitQuerySymbols = extractExplicitQuerySymbols(combinedQuery, graph)
   const queryTerms = new Set(
     topicTokens(combinedQuery)
@@ -1710,6 +2496,7 @@ export async function architectureSeedCandidates(
     if (
       !architectureSeedNameEligible({ name, file, kind: summary?.kind, line: summary?.line,
         origin: node._origin, callable: node._callable, callableClass: node._callable_class })
+      || (!exactQuerySymbol && !isImplementationSourcePath(file))
       || (!exactQuerySymbol && (graph.aliases.get(normalized)?.length ?? 0) !== 1)
       || !file
       || /(^|\/)tests?(\/|$)|unit_tests|\.spec\.|\.test\./.test(file.toLowerCase())
@@ -1717,13 +2504,18 @@ export async function architectureSeedCandidates(
     const haystack = `${name} ${file}`.toLowerCase()
     const matchedTerms = [...queryTerms].filter((term) => haystack.includes(term))
     const relevance = matchedTerms.length
-    const entrypoint = /(^|\/)(main|index|app|server|cli|router|manager|registry)([._/]|$)/.test(haystack) ? 1 : 0
+    const entrypoint = /(^|\/)(main|index|app|server|cli|router|manager|registry|gateway|runtime|service|handler|consumer|engine|storage|pipeline|orchestrator|evaluator)([._/-]|$)/.test(haystack) ? 1 : 0
     const architectureRole = /(Server|Manager|Runner|Toolkit|Service|Router|Registry|Controller|Engine|Builder|Adapter|Channel|Client|Application|App|Consumer|Pipeline|Coordinator|Orchestrator|Provider|Store|Extension)$/.test(name) ? 1 : 0
     const dataShape = /(Request|Response|Error|Config|Schema|Payload|Options|State|Type|Meta|Def|Snapshot|Record|Model|Entity|Dto|DTO)$/.test(name) ? 1 : 0
     const auxiliaryPath = !exactQuerySymbol && isAuxiliaryArchitecturePath(file) ? 1 : 0
     const uiPresentation = !exactQuerySymbol && isUiPresentationPath(file) ? 1 : 0
-    const secondaryQueryRequested = /\b(?:frontend|web|ui|client|tui|edge|collector|tool|tools|integration|deploy|subsystem|subsystems|boundary|boundaries|stack)\b|前端|端侧|子系统|边界|部署|技术栈/i.test(combinedQuery)
-    const secondarySubsystem = !exactQuerySymbol && !secondaryQueryRequested && isSecondarySubsystemPath(file) ? 1 : 0
+    const isNestedSubproject = effectiveSubprojectRoots.some((r) => file === r || file.startsWith(`${r}/`))
+    const secondaryOrSubproject = !exactQuerySymbol && (isSecondarySubsystemPath(file) || isNestedSubproject)
+    const secondaryPenalty = secondaryOrSubproject && !secondaryQueryRequested
+      ? 4_500
+      : secondaryOrSubproject
+        ? 1_500
+        : 0
     const degree = (graph.outgoing.get(node.id)?.length ?? 0) + (graph.incoming.get(node.id)?.length ?? 0)
     const score = (exactQuerySymbol ? 25_000 : 0)
       + relevance * 6_000
@@ -1734,12 +2526,12 @@ export async function architectureSeedCandidates(
       - (exactQuerySymbol ? 0 : dataShape * 8_000)
       - auxiliaryPath * 12_000
       - uiPresentation * 5_000
-      - secondarySubsystem * 2_500
+      - secondaryPenalty
       + Math.min(degree, 999)
     const candidate = {
       name,
       path: file,
-      subsystem: graphSubsystem(node),
+      subsystem: graphSubsystem(node, effectiveSubprojectRoots),
       degree,
       relevance,
       matched_terms: matchedTerms,
@@ -1747,6 +2539,7 @@ export async function architectureSeedCandidates(
       exact_query_symbol: exactQuerySymbol,
       auxiliary_path: auxiliaryPath === 1,
       ui_presentation: uiPresentation === 1,
+      secondary_or_subproject: secondaryOrSubproject,
       architecture_role: architectureRole === 1,
       architecture_function: architectureFunction,
       entrypoint: entrypoint === 1,
@@ -1784,6 +2577,7 @@ export async function architectureSeedCandidates(
       if (
         !architectureSeedNameEligible({ name, file, kind: summary?.kind, line: summary?.line,
           origin: node._origin, callable: node._callable, callableClass: node._callable_class })
+        || !isImplementationSourcePath(file)
         || (graph.aliases.get(normalizedGraphName(name))?.length ?? 0) !== 1
         || !file
         || /(^|\/)tests?(\/|$)|unit_tests|\.spec\.|\.test\./.test(file)
@@ -1796,7 +2590,12 @@ export async function architectureSeedCandidates(
     addNode(bestNode, "graphify-community-center", communityId, domainTerms)
   }
 
-  if (candidates.size < limit) {
+  const primarySubsystemCount = new Set(
+    [...candidates.values()]
+      .filter((c) => !c.auxiliary_path && !c.secondary_or_subproject)
+      .map((c) => String(c.subsystem ?? "")),
+  ).size
+  if (candidates.size < limit || primarySubsystemCount < limit) {
     for (const node of graph.nodes.values()) addNode(node, "graph-degree-fallback")
   }
 
@@ -1809,6 +2608,8 @@ export async function architectureSeedCandidates(
   const usedSubsystems = new Set<string>()
   const usedPaths = new Set<string>()
   const coveredTerms = new Set<string>()
+  const secondaryCap = Math.max(1, Math.floor(limit / 4))
+  let secondarySelectedCount = 0
   while (selected.length < limit) {
     const available = ranked
       .filter((candidate) => (
@@ -1828,9 +2629,21 @@ export async function architectureSeedCandidates(
           || Number(right.candidate.architecture_function) - Number(left.candidate.architecture_function)
           || Number(right.candidate.score) - Number(left.candidate.score),
       )
-    const next = available[0]?.candidate
+    const primaryNonSecondary = !secondaryQueryRequested
+      ? available.filter((item) => !item.candidate.secondary_or_subproject)
+      : available
+    const availableCapped = !secondaryQueryRequested
+      ? available.filter((item) => !item.candidate.secondary_or_subproject || secondarySelectedCount < secondaryCap)
+      : available
+    const pool = primaryNonSecondary.length > 0
+      ? primaryNonSecondary
+      : availableCapped.length > 0
+        ? availableCapped
+        : available
+    const next = pool[0]?.candidate
     if (!next) break
     selected.push(next)
+    if (next.secondary_or_subproject) secondarySelectedCount += 1
     usedPaths.add(next.path)
     usedSubsystems.add(next.subsystem)
     for (const term of next.matched_terms ?? []) coveredTerms.add(term)
@@ -1859,6 +2672,7 @@ async function architectureSeedSignature(
   query: string,
   limit: number,
   includeRequiredTopics: boolean,
+  subprojectRoots: readonly string[] = [],
 ) {
   const directory = path.dirname(graphPath)
   const signatures = await Promise.all(
@@ -1874,13 +2688,14 @@ async function architectureSeedSignature(
   )
   return createHash("sha256")
     .update(JSON.stringify({
-      seed_algorithm: 10,
+      seed_algorithm: 13,
       signatures,
       currentCommit,
       query,
       topics: includeRequiredTopics ? state.requiredTopics : [],
       limit,
       includeRequiredTopics,
+      subprojectRoots,
     }))
     .digest("hex")
 }
@@ -1893,8 +2708,9 @@ async function cachedArchitectureSeedCandidates(
   query: string,
   limit: number,
   includeRequiredTopics = true,
+  subprojectRoots: readonly string[] = [],
 ) {
-  const key = await architectureSeedSignature(graphPath, currentCommit, state, query, limit, includeRequiredTopics)
+  const key = await architectureSeedSignature(graphPath, currentCommit, state, query, limit, includeRequiredTopics, subprojectRoots)
   const memory = architectureSeedMemoryCache.get(key)
   if (memory) return { ...memory, cache: { hit: true, layer: "memory", key: key.slice(0, 12) } }
   const disk = await loadArchitectureSeedDiskCache()
@@ -1903,7 +2719,7 @@ async function cachedArchitectureSeedCandidates(
     architectureSeedMemoryCache.set(key, persisted)
     return { ...persisted, cache: { hit: true, layer: "disk", key: key.slice(0, 12) } }
   }
-  const selection = await architectureSeedCandidates(state, graph, graphPath, query, limit, includeRequiredTopics)
+  const selection = await architectureSeedCandidates(state, graph, graphPath, query, limit, includeRequiredTopics, subprojectRoots)
   architectureSeedMemoryCache.set(key, selection)
   await saveArchitectureSeedDiskCache(key, selection)
   return { ...selection, cache: { hit: false, layer: "computed", key: key.slice(0, 12) } }
@@ -2927,7 +3743,7 @@ function graphFreshnessResult(result: JsonObject): JsonObject {
   }
 }
 
-async function graphPreflight(context: any): Promise<JsonObject> {
+export async function graphPreflight(context: any): Promise<JsonObject> {
   const graphPath = await resolveGraphPath(context)
   try {
     const stat = await lstat(graphPath)
@@ -2957,6 +3773,7 @@ async function graphPreflight(context: any): Promise<JsonObject> {
   }
   let manifestSnapshot: JsonObject | undefined
   let relevantChanges: string[] = []
+  let partialOverlay: JsonObject | undefined
   {
     const graphDirectory = path.dirname(graphPath)
     try {
@@ -3001,10 +3818,12 @@ async function graphPreflight(context: any): Promise<JsonObject> {
         ? statusOutput.split(/\r?\n/).map((line) => line.slice(3).trim()).filter(Boolean)
         : ["<git-status-unavailable>"]
       let committedChanges: string[] = []
+      let diffOk = true
       if (graphCommit && !currentCommit.startsWith(graphCommit)) {
         const diffProc = Bun.spawn(["git", "-C", normalizedWorktree, "diff", "--name-only", graphCommit, currentCommit, "--"], { stdout: "pipe", stderr: "pipe" })
         const [diffOutput, diffExit] = await Promise.all([new Response(diffProc.stdout).text(), diffProc.exited])
         if (diffExit === 0) committedChanges = diffOutput.split(/\r?\n/).map((value) => value.trim()).filter(Boolean)
+        else diffOk = false
       }
       const changedPaths = [...new Set([...workingChanges, ...committedChanges].map((value) => value.includes(" -> ") ? value.split(" -> ").at(-1)! : value))]
       const dirtyPaths = changedPaths.filter((value) =>
@@ -3033,6 +3852,7 @@ async function graphPreflight(context: any): Promise<JsonObject> {
       }
       relevantChanges = codeChanges.filter((repositoryPath) => !changeCovered(repositoryPath))
       const changesCovered = relevantChanges.length === 0
+      const matched = snapshot.matched && rootMatch && unsafePaths.length === 0 && changesCovered
       manifestSnapshot = {
         ...snapshot,
         root_match: rootMatch,
@@ -3040,7 +3860,31 @@ async function graphPreflight(context: any): Promise<JsonObject> {
         dirty_paths: dirtyPaths.slice(0, 20),
         relevant_changed_paths: relevantChanges.slice(0, 200),
         changes_covered: changesCovered,
-        matched: snapshot.matched && rootMatch && unsafePaths.length === 0 && changesCovered,
+        matched,
+      }
+      const staleFiles = [...new Set([
+        ...snapshot.changed_paths,
+        ...snapshot.missing_paths,
+        ...relevantChanges,
+      ].map((item) => safeRelativeSourcePath(item) ?? String(item ?? "").replace(/\\/g, "/").replace(/^\.\//, "")).filter(Boolean))]
+      const staleRatio = snapshot.entry_count > 0 ? Math.round((staleFiles.length / snapshot.entry_count) * 1000) / 1000 : 1
+      const commitMatchedPreview = matched || (Boolean(graphCommit) && currentCommit.startsWith(graphCommit) && relevantChanges.length === 0)
+      const partialOverlayEligible = !commitMatchedPreview
+        && rootMatch
+        && unsafePaths.length === 0
+        && statusExit === 0
+        && diffOk
+        && snapshot.entry_count > 0
+        && staleFiles.length > 0
+        && staleFiles.length <= 10
+        && staleRatio <= 0.25
+      partialOverlay = {
+        eligible: partialOverlayEligible,
+        stale_files: staleFiles.slice(0, 20),
+        stale_count: staleFiles.length,
+        stale_ratio: staleRatio,
+        max_stale_files: 10,
+        max_stale_ratio: 0.25,
       }
     } catch (error) {
       manifestSnapshot = {
@@ -3059,11 +3903,14 @@ async function graphPreflight(context: any): Promise<JsonObject> {
     current_commit: currentCommit,
     commit_match: commitMatch,
     manifest_snapshot: manifestSnapshot,
+    ...(partialOverlay ? { partial_overlay: partialOverlay } : {}),
     reason: commitMatch
       ? graphCommit
         ? "graph metadata and changed-source manifest match the current worktree"
         : "Graphify root and manifest mtimes match the current worktree"
-      : "graph metadata or changed-source manifest differs from the current worktree",
+      : partialOverlay?.eligible === true
+        ? `partial overlay active: ${partialOverlay.stale_count} dirty file(s) overlaid with live disk reads`
+        : "graph metadata or changed-source manifest differs from the current worktree",
   })
 }
 
@@ -3480,6 +4327,7 @@ export const begin = tool({
       semanticFindFailures: 0,
       semanticFindCircuitOpen: false,
       architectureBootstrapActive: false,
+      activeSymbolRetrieval: false,
     }
     sessions.set(id, state)
     let startup: JsonObject = {
@@ -4814,11 +5662,44 @@ export const map = tool({
   },
 })
 
+function normalizeRelativeScopePath(raw: string): string | undefined {
+  const normalized = raw.trim().replaceAll("\\", "/").replace(/^\.\//, "").replace(/^\/+|\/+$/g, "")
+  if (!normalized || normalized === ".") return ""
+  if (/[:\0\r\n]/.test(normalized) || normalized.split("/").some((part) => !part || part === "." || part === "..")) {
+    return undefined
+  }
+  return normalized
+}
+
+function globToRegExp(glob: string): RegExp {
+  const cleaned = glob.trim().replaceAll("\\", "/").replace(/^\.\//, "").replace(/^\/+/, "")
+  let regex = "^"
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const ch = cleaned[i]
+    if (ch === "*" && cleaned[i + 1] === "*" && cleaned[i + 2] === "/") {
+      regex += "(?:.*/)?"
+      i += 2
+    } else if (ch === "*") {
+      regex += cleaned[i + 1] === "*" ? (i += 1, ".*") : "[^/]*"
+    } else if (ch === "?") {
+      regex += "[^/]"
+    } else if (/[\\^$.|+()[\]{}]/.test(ch)) {
+      regex += `\\${ch}`
+    } else {
+      regex += ch
+    }
+  }
+  return new RegExp(`${regex}$`)
+}
+
 export const grep = tool({
   description: "Literal source search, not identity/relationship resolution. Regex/glob-like input is rejected without charge unless force_literal is intentional.",
   args: {
     root: tool.schema.string().default("").describe(sourceRootDescription + "; omit to reuse session root or inspect the repository"),
     scope_uri: tool.schema.string().optional().describe("Optional exact descendant file URI used to constrain the literal search"),
+    path: tool.schema.string().optional().describe("Optional repository-relative file or directory path; mapped to scope_uri under root when scope_uri is omitted"),
+    include: tool.schema.string().optional().describe("Optional repository-relative file path or filename glob filter (e.g. '*.py' or 'prisma/schema.prisma')"),
+    glob: tool.schema.string().optional().describe("Optional compatibility alias for include (repository-relative file path or filename glob filter)"),
     pattern: tool.schema.string().min(1).describe("Literal source substring, including a name, import, call, or declaration text"),
     limit: tool.schema.number().int().min(1).max(12).default(12),
     force_literal: tool.schema
@@ -4877,14 +5758,37 @@ export const grep = tool({
         _budget: noChargeBudget(stateBefore, "grep"),
       })
     }
-    const budget = consumeBudget(context, "grep")
-    recordSearch(context, args.pattern)
     const limit = Math.min(args.limit ?? 12, 12)
-    const scopeUri = args.scope_uri?.trim()
-    if (scopeUri && scopeUri !== resolvedRoot && !scopeUri.startsWith(`${resolvedRoot.replace(/\/$/, "")}/`)) {
-      refundBudget(context, "grep")
+    const normalizedRoot = resolvedRoot.replace(/\/$/, "")
+    let scopeUri = args.scope_uri?.trim()
+    const rawPath = args.path?.trim()
+    if (!scopeUri && rawPath) {
+      const rel = normalizeRelativeScopePath(rawPath)
+      if (rel === undefined) {
+        throw new Error(`ov_grep path must be a safe repository-relative path: ${rawPath}`)
+      }
+      scopeUri = rel ? `${normalizedRoot}/${rel}` : normalizedRoot
+    }
+    const rawInclude = (args.include ?? args.glob)?.trim()
+    let includeRegex: RegExp | undefined
+    let includeMatchBasename = false
+    if (rawInclude) {
+      if (/[*?[\]{}]/.test(rawInclude)) {
+        includeRegex = globToRegExp(rawInclude)
+        includeMatchBasename = !rawInclude.replaceAll("\\", "/").includes("/")
+      } else {
+        const rel = normalizeRelativeScopePath(rawInclude)
+        if (rel === undefined) {
+          throw new Error(`ov_grep include must be a safe repository-relative path or glob: ${rawInclude}`)
+        }
+        if (!scopeUri) scopeUri = rel ? `${normalizedRoot}/${rel}` : normalizedRoot
+      }
+    }
+    if (scopeUri && scopeUri !== normalizedRoot && !scopeUri.startsWith(`${normalizedRoot}/`)) {
       throw new Error(`ov_grep scope_uri must be ${resolvedRoot} or one of its descendants`)
     }
+    const budget = consumeBudget(context, "grep")
+    recordSearch(context, args.pattern)
     let data: JsonObject
     try {
       data = await run(["grep", regexLiteral(args.pattern), "-u", scopeUri ?? resolvedRoot, "-n", String(limit), "-o", "json"])
@@ -4894,10 +5798,17 @@ export const grep = tool({
     }
     const result = data?.result ?? {}
     const rawMatches = Array.isArray(result.matches) ? result.matches : []
-    const matches = await Promise.all(rawMatches.map(async (match: JsonObject) => ({
+    const matchesWithCitations = await Promise.all(rawMatches.map(async (match: JsonObject) => ({
       ...match,
       ...(await repositoryCitation(String(match.uri ?? ""), resolvedRoot, context?.worktree)),
     })))
+    const matches = includeRegex
+      ? matchesWithCitations.filter((match: JsonObject) => {
+          const repoPath = String(match.repository_path ?? "").replaceAll("\\", "/")
+          if (!repoPath) return false
+          return includeRegex!.test(includeMatchBasename ? path.posix.basename(repoPath) : repoPath)
+        })
+      : matchesWithCitations
     recordExactIdentifiers(context, matches.map((match: JsonObject) => match.content))
     recordEvidence(
       context,
@@ -4907,6 +5818,7 @@ export const grep = tool({
     return compact({
       pattern: args.pattern,
       scope_uri: scopeUri,
+      ...(rawInclude ? { include: rawInclude } : {}),
       query_advisory: queryDiagnostic.advisory,
       matches: matches.map((match: JsonObject) => ({
         uri: match.uri,
@@ -4917,7 +5829,7 @@ export const grep = tool({
         content: String(match.content ?? "").slice(0, 240),
         evidence_type: "source-match",
       })),
-      count: result.count ?? matches.length,
+      count: includeRegex ? matches.length : (result.count ?? matches.length),
       files_scanned: result.files_scanned,
       _budget: budget,
     })
@@ -5370,7 +6282,7 @@ export const symbols = tool({
     state.graphPreflight = preflight
     const graphReady = state.graphMode === "required"
       ? preflight.available === true
-      : preflight.available === true && preflight.commit_match === true
+      : isGraphUsableForNavigation(preflight)
     if (requiredGraphSatisfied) {
       state.graphRouteDecision = "USE_NATIVE_INDEX"
       state.graphRouteReason = "the required graph batch and canonical source verification plan already completed"
@@ -5384,7 +6296,9 @@ export const symbols = tool({
       state.graphRouteDecision = "USE_GRAPH"
       state.graphRouteReason = state.graphMode === "required"
         ? "graph_mode=required has a unique exact anchor and a configured local graph"
-        : `${state.routingObjective} objective selected a fresh graph for ${state.task}`
+        : preflight.partial_overlay?.eligible === true && preflight.commit_match !== true
+          ? `${state.routingObjective} objective selected graph with partial_overlay for ${state.task}`
+          : `${state.routingObjective} objective selected a fresh graph for ${state.task}`
       state.graphRouteAnchors = uniqueAnchors.slice(0, 4)
     } else if (state.graphMode === "required") {
       state.graphRouteDecision = graphCandidate ? "GRAPH_REQUIRED_UNSATISFIED" : missingGraphAnchorDecision(state)
@@ -5936,7 +6850,8 @@ export const graph_neighbors = tool({
       const preflight = cachedPreflight ?? await graphPreflight(context)
       const graphCommit = String(preflight.graph_commit ?? "")
       const currentCommit = String(preflight.current_commit ?? "")
-      const commitMatch = preflight.available === true && preflight.commit_match === true
+      const commitMatch = isGraphUsableForNavigation(preflight)
+      const staleOverlaySet = getStaleOverlayFileSet(preflight)
       stateBefore.pendingGraphPlan = commitMatch && selectedWindows.length
         && !advisoryGraphRouting(context, stateBefore) ? selectedWindows : undefined
       let fallbackNativePlanActivated = false
@@ -6680,8 +7595,22 @@ export const read_windows = tool({
     const reserved = reserveBudget(context, "read_window", executable.length)
     const byUri = new Map<string, Promise<JsonObject>>()
     const useWorktreeOnMiss = Boolean(matchedGraphPlan && context?.[COMPOSITE_ROUTING] === true)
+    const staleOverlaySet = getStaleOverlayFileSet(stateBefore.graphPreflight)
     for (const item of executable) {
       if (byUri.has(item.uri)) continue
+      const relFromUri = sourceRoot && item.uri.startsWith(`${sourceRoot}/`)
+        ? safeRelativeSourcePath(item.uri.slice(sourceRoot.length + 1))
+        : undefined
+      if (relFromUri && staleOverlaySet.has(relFromUri)) {
+        byUri.set(item.uri, readWorktreeSource(relFromUri, context.worktree).then((source) =>
+          source && !source.content.includes("\x00")
+            ? { result: source.content, _worktree_path: source.repository_path, _dirty_overlay: true }
+            : run(["read", item.uri, "-o", "json"]).catch((error) => ({
+                _error: error instanceof Error ? error.message.split("\n")[0] : String(error),
+              })),
+        ))
+        continue
+      }
       const indexed = run(["read", item.uri, "-o", "json"]).catch((error) => ({
         _error: error instanceof Error ? error.message.split("\n")[0] : String(error),
       }))
@@ -6703,7 +7632,7 @@ export const read_windows = tool({
         continue
       }
       const lines = splitSourceLines(data.result)
-      if (includeCallerRows) callerSourceByUri.set(item.uri, lines)
+      if (includeCallerRows && !data._dirty_overlay) callerSourceByUri.set(item.uri, lines)
       if (item.start > lines.length) {
         errors.push({ uri: item.uri, requested_range: { start: item.start, end: item.end }, error: "start is beyond end of file", total_lines: lines.length })
         refunded += 1
@@ -6718,10 +7647,13 @@ export const read_windows = tool({
         .slice(start - 1, end)
         .map((line: string, index: number) => `${start + index}: ${line}`)
         .join("\n")
-      const citation = data._worktree_path
+      const citation = data._dirty_overlay && data._worktree_path
         ? { repository_path: data._worktree_path, citation_status: "verified-worktree-file",
-            source_origin: "worktree", index_read_error: "NOT_FOUND" }
-        : await virtualCitationMetadata(item.uri, sourceRoot, context?.worktree)
+            source_origin: "worktree", worktree_overlay: "live-disk-dirty-file" }
+        : data._worktree_path
+          ? { repository_path: data._worktree_path, citation_status: "verified-worktree-file",
+              source_origin: "worktree", index_read_error: "NOT_FOUND" }
+          : await virtualCitationMetadata(item.uri, sourceRoot, context?.worktree)
       const window = {
         uri: item.uri,
         ...citation,
@@ -6922,10 +7854,16 @@ export const resolve_symbol_context = tool({
       .describe("Optional graph direction: incoming for callers, outgoing for callees; omission keeps the existing plan"),
     relations: tool.schema.array(tool.schema.string().min(1)).max(6).optional()
       .describe("Optional graph relation filter, such as calls or inherits; graph vocabulary is backend-specific"),
-    per_node_limit: tool.schema.number().int().min(1).max(50).optional()
+    per_node_limit: tool.schema.number().int().min(1).max(200).optional()
       .describe("Optional graph neighbor sample limit per anchor (values >6 are clamped to 6)"),
+    path: tool.schema.string().optional()
+      .describe("Optional compatibility hint accepted and ignored by repository-wide symbol lookup"),
     diversify: tool.schema.boolean().optional()
       .describe("Optional graph subsystem diversity sampling; not a completeness guarantee"),
+    graph_mode: tool.schema.enum(["auto", "off", "required"]).optional()
+      .describe("Optional compatibility field accepted when continuing an active session"),
+    caller_inventory: tool.schema.boolean().optional()
+      .describe("Optional compatibility field; when true and direction is omitted, defaults graph direction to incoming"),
   },
   async execute(args, context, definitionSources: readonly ConceptDefinitionSource[] = [], callerSearch?: CallerSearchSample) {
     context = { ...context, [COMPOSITE_ROUTING]: true }
@@ -6984,12 +7922,13 @@ export const resolve_symbol_context = tool({
     let route = symbolResult.routing as JsonObject | undefined
     const graphResults: JsonObject[] = []
     const sourceResults: JsonObject[] = []
+    const effectiveDirection = args.direction ?? (args.caller_inventory === true ? "incoming" : undefined)
     for (let step = 0; step < 6 && !blockedStage && route?.required_next_tool && route.required_next_input; step += 1) {
       if (route.required_next_tool === "ov_graph_neighbors") {
         executedTools.push("ov_graph_neighbors")
         const result = await measured("ov_graph_neighbors", graphResults.length + 1, () =>
           graph_neighbors.execute({ ...route!.required_next_input,
-            ...(args.direction !== undefined ? { direction: args.direction } : {}),
+            ...(effectiveDirection !== undefined ? { direction: effectiveDirection } : {}),
             ...(args.relations !== undefined ? { relations: args.relations } : {}),
             ...(clampedPerNodeLimit !== undefined ? { per_node_limit: clampedPerNodeLimit } : {}),
             ...(args.diversify !== undefined ? { diversify: args.diversify } : {}),
@@ -7760,17 +8699,29 @@ export async function secondHopIncomingCallersBridge(
       }
     }
     if (!callLine) continue
-    const start = Math.max(1, callLine - 28)
-    const end = Math.min(rows.length, callLine + 12, start + 44)
     const sourceSummary = graphNodeSummary(item.sourceNode)
     let declLine = sourceSummary?.line
-    if (!Number.isSafeInteger(declLine) || declLine! < 1 || declLine! >= start || !rows[declLine! - 1]?.trim()) {
+    if (!Number.isSafeInteger(declLine) || declLine! < 1 || declLine! > callLine || !rows[declLine! - 1]?.trim()) {
       declLine = undefined
-      for (let i = start - 2; i >= Math.max(0, start - 80); i--) {
+      for (let i = callLine - 1; i >= Math.max(0, callLine - 100); i--) {
         if (definitionName(rows[i], item.sourceFile) || sourceDeclarationName(rows[i], item.sourceFile)) {
           declLine = i + 1
           break
         }
+      }
+    }
+    let start = Math.max(1, callLine - 28)
+    let end = Math.min(rows.length, callLine + 12, start + 44)
+    let fullEnclosingHandler = false
+    if (declLine && PRIORITY_SECOND_HOP_PATH.test(item.sourceFile)) {
+      const declEnd = boundedDeclarationEndLine(rows, declLine, item.sourceFile, 100)
+      if (declEnd && declEnd >= callLine && (declEnd - declLine + 1) <= 100) {
+        start = declLine
+        end = declEnd
+        fullEnclosingHandler = true
+      } else if (callLine - declLine <= 60) {
+        start = declLine
+        end = Math.min(rows.length, Math.max(end, callLine + 20), start + 99)
       }
     }
     seenFiles.add(item.sourceFile)
@@ -7784,6 +8735,7 @@ export async function secondHopIncomingCallersBridge(
       start,
       end,
       returned_range: { start, end },
+      ...(fullEnclosingHandler ? { full_enclosing_handler: true } : {}),
       ...(declLine && declLine < start && rows[declLine - 1]?.trim()
         ? { caller_locator_source_row: `${declLine}: ${rows[declLine - 1]}` }
         : {}),
@@ -7966,8 +8918,10 @@ export const retrieve_symbol_context = tool({
       .describe("For a single caller target, search current source for bounded member-name candidates, including files missing from the index. Defaults to incoming calls when direction/relations are omitted."),
     relations: tool.schema.array(tool.schema.string().min(1)).max(6).optional()
       .describe("Optional graph relation filter, such as calls or inherits; graph vocabulary is backend-specific"),
-    per_node_limit: tool.schema.number().int().min(1).max(50).optional()
+    per_node_limit: tool.schema.number().int().min(1).max(200).optional()
       .describe("Optional graph neighbor sample limit per anchor (values >6 are clamped to 6)"),
+    path: tool.schema.string().optional()
+      .describe("Optional compatibility hint accepted and ignored by repository-wide symbol lookup"),
     diversify: tool.schema.boolean().optional()
       .describe("Optional graph subsystem diversity sampling; not a completeness guarantee"),
     per_symbol_limit: tool.schema.number().int().min(1).max(20).default(2),
@@ -8066,6 +9020,9 @@ export const retrieve_symbol_context = tool({
     }
     const onboardingGate = repositoryOnboardingGate(started)
     if (onboardingGate) return onboardingGate
+
+    getState(context).activeSymbolRetrieval = true
+    try {
 
     let fastPathFallbackReason: string | undefined
     if (definitionFastPathEligible) {
@@ -8409,10 +9366,12 @@ export const retrieve_symbol_context = tool({
         remaining: { ...resolved._budget?.remaining, grep: limitsForState(session).grep - session.usage.grep },
       } : resolved._budget,
     }
+    let loadedGraph: GraphIndex | undefined
     if (allowSourceCallerEvidence && session.graphMode === "auto" && args.symbols.length === 1
       && !resolved.blocked_stage && response.graph_verification.used && response.verified_context) {
       const graphPath = routing?.preflight?.graph_path ?? await resolveGraphPath(context).catch(() => undefined)
       const graph = graphPath ? await loadGraph(graphPath).catch(() => undefined) : undefined
+      loadedGraph = graph
       if (graph) {
         const extraWindows: JsonObject[] = []
         const bridge = await sameFileCallBridge(graph, response.graph_verification.provenance, sourceWindows, context.worktree)
@@ -8445,6 +9404,166 @@ export const retrieve_symbol_context = tool({
         }
       }
     }
+    let importedSiblingCallees: Array<{ path: string; symbol?: string; line?: number; relation: string; out_degree?: number }> = []
+    let crossFileEntryCallers: Array<{ path: string; symbol?: string; line?: number; relation: string; via?: string }> = []
+    let delegatePeerMethods: Array<{ symbol: string; line: number; relation: string }> = []
+    let delegateTailHint: { path: string; symbol: string; unread_range: string; remaining_lines: number; tail_preview_range?: string } | undefined
+    let deliveredSiblingPath: string | undefined
+    const deliveredEntryCallerPaths = new Set<string>()
+    const symPreflight = routing?.preflight ?? getState(context).graphPreflight
+    const symStaleSet = getStaleOverlayFileSet(symPreflight)
+    if (symStaleSet.size > 0 && response.graph_verification) {
+      response.graph_verification.partial_overlay = symPreflight.partial_overlay
+    }
+    if (!resolved.blocked_stage && session.graphMode !== "off" && response.verified_context?.windows?.length
+      && (response.graph_verification?.commit_match === true || isGraphUsableForNavigation(routing?.preflight))) {
+      const siblingGraph = loadedGraph ?? await (async () => {
+        const gp = routing?.preflight?.graph_path ?? await resolveGraphPath(context).catch(() => undefined)
+        return gp ? loadGraph(gp).catch(() => undefined) : undefined
+      })()
+      if (siblingGraph) {
+        const deliveredPaths = response.verified_context.windows
+          .map((w: JsonObject) => String(w?.repository_path ?? ""))
+          .filter(Boolean)
+        importedSiblingCallees = buildImportedSiblingCallees(siblingGraph, deliveredPaths)
+        if (importedSiblingCallees.length > 0 && response.graph_verification) {
+          response.graph_verification.imported_sibling_callees = importedSiblingCallees
+          if (args.direction === "both" || args.direction === "outgoing") {
+            const deliveredSet = new Set(deliveredPaths)
+            const top = importedSiblingCallees.find((s) =>
+              s.symbol && Number.isSafeInteger(s.line) && (s.line ?? 0) > 1 && (s.out_degree ?? 0) >= 3 && !deliveredSet.has(s.path),
+            )
+            if (top) {
+              const siblingSource = await readWorktreeSource(top.path, context.worktree, 1024 * 1024)
+              if (siblingSource && !siblingSource.content.includes("\x00")) {
+                const rows = splitSourceLines(siblingSource.content)
+                const start = Math.max(1, top.line! - 2)
+                const declEnd = boundedDeclarationEndLine(rows, top.line!, top.path)
+                const end = Math.min(rows.length, declEnd ? Math.min(declEnd, start + 59) : start + 59)
+                const numbered = rows.slice(start - 1, end).map((text, idx) => `${start + idx}: ${text}`).join("\n")
+                const topIsStale = symStaleSet.has(safeRelativeSourcePath(top.path) ?? top.path)
+                const bridgeWindow: JsonObject = {
+                  repository_path: top.path,
+                  start,
+                  end,
+                  content: numbered,
+                  bridge: "imported-sibling-callee",
+                  target_symbol: top.symbol,
+                  ...(topIsStale ? { worktree_overlay: "live-disk-dirty-file" } : {}),
+                }
+                recordEvidence(context, [{ path: top.path, start, end }], numbered)
+                const extraSiblingWindows: JsonObject[] = [bridgeWindow]
+                const wrapperBody = rows.slice(start - 1, end).join("\n")
+                const thinDelegate = topIsStale ? undefined : resolveSiblingThinWrapperDelegate(siblingGraph, top.path, top.line!, wrapperBody, start, end)
+                if (thinDelegate) {
+                  const dStart = Math.max(1, thinDelegate.line - 2)
+                  const maxSpan = Math.max(80, Math.min(rows.length - thinDelegate.line + 1, 400))
+                  const dDeclEnd = boundedDeclarationEndLine(rows, thinDelegate.line, top.path, maxSpan)
+                  const headTailPlan = computeDelegateHeadTailPlan(dStart, dDeclEnd, rows.length)
+                  const dEnd = headTailPlan.headEnd
+                  const dNumbered = rows.slice(dStart - 1, dEnd).map((text, idx) => `${dStart + idx}: ${text}`).join("\n")
+                  recordEvidence(context, [{ path: top.path, start: dStart, end: dEnd }], dNumbered)
+                  const delegateWindow: JsonObject = {
+                    repository_path: top.path,
+                    start: dStart,
+                    end: dEnd,
+                    content: dNumbered,
+                    bridge: "imported-sibling-thin-wrapper-delegate",
+                    target_symbol: thinDelegate.symbol,
+                    ...(headTailPlan.hasUnreadMiddle ? {
+                      truncated: true,
+                      unread_range: headTailPlan.unreadRange,
+                      remaining_lines: headTailPlan.remainingLines,
+                      ...(headTailPlan.tailPreviewRange ? { tail_preview_range: headTailPlan.tailPreviewRange } : {}),
+                    } : {}),
+                  }
+                  extraSiblingWindows.push(delegateWindow)
+                  const deliveredRanges: Array<{ start: number; end: number }> = [{ start, end }, { start: dStart, end: dEnd }]
+                  if (headTailPlan.tailStart && headTailPlan.tailEnd) {
+                    const tailNumbered = rows.slice(headTailPlan.tailStart - 1, headTailPlan.tailEnd)
+                      .map((text, idx) => `${headTailPlan.tailStart! + idx}: ${text}`)
+                      .join("\n")
+                    recordEvidence(context, [{ path: top.path, start: headTailPlan.tailStart, end: headTailPlan.tailEnd }], tailNumbered)
+                    extraSiblingWindows.push({
+                      repository_path: top.path,
+                      start: headTailPlan.tailStart,
+                      end: headTailPlan.tailEnd,
+                      content: tailNumbered,
+                      bridge: "imported-sibling-thin-wrapper-delegate-tail",
+                      target_symbol: thinDelegate.symbol,
+                    })
+                    deliveredRanges.push({ start: headTailPlan.tailStart, end: headTailPlan.tailEnd })
+                  }
+                  if (headTailPlan.hasUnreadMiddle && headTailPlan.unreadRange) {
+                    delegateTailHint = {
+                      path: top.path,
+                      symbol: thinDelegate.symbol,
+                      unread_range: headTailPlan.unreadRange,
+                      remaining_lines: headTailPlan.remainingLines,
+                      tail_preview_range: headTailPlan.tailPreviewRange,
+                    }
+                  }
+                  delegatePeerMethods = topIsStale ? [] : buildDelegatePeerMethods(
+                    siblingGraph,
+                    top.path,
+                    thinDelegate.symbol,
+                    thinDelegate.line,
+                    deliveredRanges,
+                  )
+                  if (delegatePeerMethods.length > 0 && response.graph_verification) {
+                    response.graph_verification.delegate_peer_methods = delegatePeerMethods
+                  }
+                }
+                response.verified_context.windows = [...response.verified_context.windows, ...extraSiblingWindows]
+                response.verified_context.count = response.verified_context.windows.length
+                deliveredSiblingPath = top.path
+              }
+            }
+          }
+        }
+        if (args.direction === "both" || args.direction === "incoming") {
+          const currentDeliveredPaths = response.verified_context.windows
+            .map((w: JsonObject) => String(w?.repository_path ?? ""))
+            .filter(Boolean)
+          crossFileEntryCallers = buildCrossFileEntryCallers(siblingGraph, symbolSummaries, currentDeliveredPaths, normalizedQuery)
+          if (crossFileEntryCallers.length > 0 && response.graph_verification) {
+            response.graph_verification.cross_file_entry_callers = crossFileEntryCallers
+            const defFile = safeRelativeSourcePath(symbolSummaries[0]?.definitions?.[0]?.repository_path)
+            const hasCrossFileIncomingProvenance = (response.graph_verification.provenance ?? [])
+              .some((p: JsonObject) => p?.direction === "incoming" && p?.repository_path && p.repository_path !== defFile)
+            if (!hasCrossFileIncomingProvenance) {
+              const entryCandidates = crossFileEntryCallers
+                .filter((c) => c.symbol && Number.isSafeInteger(c.line) && (c.line ?? 0) > 1)
+                .slice(0, 2)
+              const extraEntryWindows: JsonObject[] = []
+              for (const caller of entryCandidates) {
+                const entrySource = await readWorktreeSource(caller.path, context.worktree, 1024 * 1024)
+                if (!entrySource || entrySource.content.includes("\x00")) continue
+                const rows = splitSourceLines(entrySource.content)
+                const cStart = Math.max(1, caller.line! - 2)
+                const cDeclEnd = boundedDeclarationEndLine(rows, caller.line!, caller.path)
+                const cEnd = Math.min(rows.length, cDeclEnd ? Math.min(cDeclEnd, cStart + 39) : cStart + 39)
+                const cNumbered = rows.slice(cStart - 1, cEnd).map((text, idx) => `${cStart + idx}: ${text}`).join("\n")
+                recordEvidence(context, [{ path: caller.path, start: cStart, end: cEnd }], cNumbered)
+                extraEntryWindows.push({
+                  repository_path: caller.path,
+                  start: cStart,
+                  end: cEnd,
+                  content: cNumbered,
+                  bridge: "cross-file-entry-caller",
+                  target_symbol: caller.symbol,
+                })
+                deliveredEntryCallerPaths.add(caller.path)
+              }
+              if (extraEntryWindows.length > 0) {
+                response.verified_context.windows = [...response.verified_context.windows, ...extraEntryWindows]
+                response.verified_context.count = response.verified_context.windows.length
+              }
+            }
+          }
+        }
+      }
+    }
     response.operation_elapsed_ms = Math.round((performance.now() - operationStarted) * 10) / 10
     // A bounded symbol pass neither certifies the task nor assesses which
     // requested facts remain unsupported. Preserve the scope for source
@@ -8465,6 +9584,25 @@ export const retrieve_symbol_context = tool({
         : retrievalEvidenceDirective("PARTIAL_FINAL", controlled
           ? "The symbol packet is additive evidence; remaining requested facts are listed in quality_floor.recovery_scope."
           : "quality_floor.requested_scope preserves the requested facts, not a confirmed missing-evidence list. Assess them against the supplied source; inspect or disclose only actual remaining gaps.")
+      const remainingSiblings = deliveredSiblingPath
+        ? importedSiblingCallees.filter((s) => s.path !== deliveredSiblingPath)
+        : importedSiblingCallees
+      if (remainingSiblings.length > 0) {
+        response.directive += ` Same-directory imported siblings in graph_verification.imported_sibling_callees have not been read yet (${remainingSiblings.map((s) => `${s.path}${s.symbol ? `:${s.symbol}` : ""}`).join(", ")}); read/verify them if the question covers end-to-end execution across sibling modules.`
+      }
+      const remainingEntryCallers = crossFileEntryCallers.filter((c) => !deliveredEntryCallerPaths.has(c.path))
+      if (remainingEntryCallers.length > 0) {
+        response.directive += ` Cross-file entry callers in graph_verification.cross_file_entry_callers have not been read yet (${remainingEntryCallers.map((c) => `${c.path}${c.symbol ? `:${c.symbol}` : ""}${c.line ? `:${c.line}` : ""}`).join(", ")}); read/verify them if the question covers external entrypoints.`
+      }
+      if (delegateTailHint) {
+        response.directive += ` Truncated delegate ${delegateTailHint.path}:${delegateTailHint.symbol} has unread middle ${delegateTailHint.unread_range} (${delegateTailHint.remaining_lines} lines${delegateTailHint.tail_preview_range ? `; tail ${delegateTailHint.tail_preview_range} already included` : ""}); read/verify the unread middle in one ov_verify call before concluding.`
+      }
+      if (delegatePeerMethods.length > 0 && deliveredSiblingPath) {
+        response.directive += ` Unread peer methods/helpers in ${deliveredSiblingPath} (${delegatePeerMethods.map((m) => `${m.symbol}@L${m.line}`).join(", ")}); read/verify relevant peers if the question covers other lifecycle stages in that module.`
+      }
+      if (symStaleSet.size > 0) {
+        response.directive += ` Graph runs in partial_overlay over committed topology; dirty worktree files (${[...symStaleSet].slice(0, 5).join(", ")}) are overlaid with live disk reads.`
+      }
     }
     if (!legacyAgentControlsEnabled()) {
       response.discovery_locked = getState(context).discoveryLocked
@@ -8492,6 +9630,10 @@ export const retrieve_symbol_context = tool({
     }
     response.output_budget.returned_chars = JSON.stringify(response).length
     return compact(response)
+    } finally {
+      const current = sessions.get(sessionID(context))
+      if (current) current.activeSymbolRetrieval = false
+    }
   },
 })
 
@@ -10768,6 +11910,69 @@ export const architecture_context = tool({
         args.root = String(inspected.root)
       }
     }
+    const broadSurveyQuery = /\b(overall|architecture|end[- ]to[- ]end|pipeline|subsystems?|boundaries|extension|risks?|limits?|tech\s*stack|deployment|inference|workflow|lifecycle)\b|总体架构|整体架构|端到端|技术栈|子系统|推理|流程|链路/i.test(args.query)
+    const sessionUnused = !existingState
+      || (!existingState.discoveryLocked && Object.values(existingState.usage).every((value) => value === 0))
+    const focusedLocalEligible = sessionUnused
+      && !broadSurveyQuery
+      && args.architecture_domain !== "telemetry"
+      && !args.artifact_mode
+      && !legacyAgentControlsEnabled()
+      && callerRequiredTopics.length === 0
+      && (args.required_handoffs?.length ?? 0) === 0
+      && (args.required_inventories?.length ?? 0) === 0
+    if (focusedLocalEligible) {
+      let focusedSymbol: string | undefined
+      let focusedHint = args.query
+      if (normalizedComponents.length === 1 && normalizedComponents[0].symbol) {
+        focusedSymbol = normalizedComponents[0].symbol
+        focusedHint = `${args.query} ${normalizedComponents[0].focus ?? ""}`.trim()
+      } else if (
+        normalizedComponents.length === 0
+        && context?.worktree
+        && (forcedGraphMode() ?? args.graph_mode ?? "auto") !== "off"
+      ) {
+        try {
+          const candidateGraphPath = await resolveGraphPath(context)
+          if (await existingRegularFile(candidateGraphPath)) {
+            const candidateGraph = await loadGraph(candidateGraphPath)
+            const derived = deriveComponentsFromQuery(args.query, candidateGraph)
+            if (derived.components.length === 1 && derived.components[0].symbol) {
+              focusedSymbol = derived.components[0].symbol
+            }
+          }
+        } catch {
+          focusedSymbol = undefined
+        }
+      }
+      if (focusedSymbol) {
+        const incomingHint = /\b(callers?|who\s+calls?|api\s+handler|route|endpoint|incoming|invoked\s+by|used\s+by|where\s+.*called)\b|调用方|谁调用|入口|路由/i.test(focusedHint)
+        const delegated = parseToolOutput(await retrieve_symbol_context.execute({
+          root: args.root,
+          symbols: [focusedSymbol],
+          query: args.query,
+          query_shape: "auto",
+          task: "code-retrieval",
+          profile: "balanced",
+          graph_mode: args.graph_mode ?? "auto",
+          routing_objective: args.routing_objective ?? "balanced",
+          startup_mode: args.startup_mode ?? "fast",
+          required_topics: [],
+          relationship_scope: "all",
+          direction: incomingHint ? "incoming" : "both",
+          caller_inventory: true,
+          relations: ["calls"],
+          per_symbol_limit: 2,
+          max_total_per_symbol: 8,
+          context_char_budget: 12000,
+        }, context))
+        return compact({
+          ...delegated,
+          routed_from: "ov_architecture_context",
+          route_reason: "focused-single-symbol-local-query",
+        })
+      }
+    }
     const canAdoptReadiness = Boolean(
       existingState
       && existingState.task === "code-retrieval"
@@ -10776,6 +11981,7 @@ export const architecture_context = tool({
       && existingState.startupStatus?.healthy === true
       && existingState.startupFreshness?.fresh === true
       && !existingState.discoveryLocked
+      && !existingState.activeSymbolRetrieval
       && !existingState.artifactMode
       && !args.artifact_mode
       && !existingState.requiredTopics.length
@@ -10793,7 +11999,6 @@ export const architecture_context = tool({
       && existingState.graphRouteDecision === "UNDECIDED"
       && Object.entries(existingState.usage).every(([key, value]) => value === 0 || (key === "map" && value === 1)),
     )
-    const broadSurveyQuery = /\b(overall|architecture|end[- ]to[- ]end|pipeline|subsystems?|boundaries|extension|risks?|limits?|tech\s*stack|deployment|inference|workflow|lifecycle)\b|总体架构|整体架构|端到端|技术栈|子系统|推理|流程|链路/i.test(args.query)
     const layoutPromise = broadSurveyQuery && context?.worktree
       ? buildRepositoryLayout(context.worktree)
       : Promise.resolve(undefined)
@@ -10874,9 +12079,10 @@ export const architecture_context = tool({
       graphPreflight(context),
       resolveGraphPath(context),
     ])
+    state.graphPreflight = preflight
     const hasRepositoryLayout = hasRepositoryLayoutFor(repositoryLayout)
     const graphify = graphifyAvailability()
-    if (preflight.available !== true || preflight.commit_match !== true) {
+    if (!isGraphUsableForNavigation(preflight)) {
       if (state.graphMode !== "required") state.discoveryLocked = true
       return compact({
         status: state.graphMode === "required" ? "GRAPH_REQUIRED_UNSATISFIED" : "PARTIAL_FINAL",
@@ -10915,12 +12121,10 @@ export const architecture_context = tool({
 
     const selectionStarted = performance.now()
     const graph = await loadGraph(graphPath)
-    const largeArchitectureRepo = graph.sourceFiles.size >= 400
-    const effectiveArchBudget = largeArchitectureRepo && (args.context_budget_chars ?? 12000) === 12000
-      ? 18000
-      : (args.context_budget_chars ?? 12000)
-    const archWindowLimit = largeArchitectureRepo ? 12 : 8
-    const archMaxLines = largeArchitectureRepo ? 28 : 40
+    const rawSubprojectRoots = (repositoryLayout?.subproject_manifests ?? [])
+      .map((m: string) => path.posix.dirname(String(m).replace(/\\/g, "/")))
+      .filter((d: string) => d && d !== ".")
+    const subprojectRoots = filterSecondarySubprojectRoots(graph, rawSubprojectRoots)
     const derivedFromQuery = !args.components?.length && args.architecture_domain !== "telemetry" && !state.artifactMode
       && !legacyAgentControlsEnabled()
       ? deriveComponentsFromQuery(args.query, graph)
@@ -10932,6 +12136,13 @@ export const architecture_context = tool({
       : derivedFromQuery.components.length >= 2
         ? [...derivedFromQuery.components]
         : []
+    const largeArchitectureRepo = graph.sourceFiles.size >= 400
+      && (broadSurveyQuery || callerRequiredTopics.length > 0 || effectiveComponents.length >= 3)
+    const effectiveArchBudget = largeArchitectureRepo && (args.context_budget_chars ?? 12000) === 12000
+      ? 18000
+      : (args.context_budget_chars ?? 12000)
+    const archWindowLimit = largeArchitectureRepo ? 12 : 8
+    const archMaxLines = largeArchitectureRepo ? 28 : 40
     if (effectiveComponents.length > 0 && effectiveComponents.length < 8
       && /\b(?:cli|command[- ]?line|main\b|entrypoint|entry point)\b|命令行|普通命令行|主入口/i.test(args.query)
       && !effectiveComponents.some((component) => /(?:^|\/)(?:main|cli)\.[^/]+$/i.test(String(component.path ?? "").replace(/\\/g, "/")))) {
@@ -11027,6 +12238,18 @@ export const architecture_context = tool({
         const componentUnresolvedTopics = !derivedComponentRoute && effectiveRequiredTopics.length
           ? effectiveRequiredTopics
           : mergedComponentGaps
+        const componentStaleSet = getStaleOverlayFileSet(preflight)
+        const annotatedComponentWindows = componentStaleSet.size > 0
+          ? windows.map((w: JsonObject) => {
+              const rel = safeRelativeSourcePath(w?.repository_path)
+              return rel && componentStaleSet.has(rel)
+                ? { ...w, worktree_overlay: "live-disk-dirty-file" }
+                : w
+            })
+          : windows
+        const componentFileMethodOutlines = graph && annotatedComponentWindows.length > 0
+          ? buildArchitectureFileOutlines(graph, annotatedComponentWindows, { excludePaths: componentStaleSet })
+          : []
         return compact(architectureOutputBudget({
           status: "PARTIAL_FINAL",
           discovery_locked: true,
@@ -11039,20 +12262,22 @@ export const architecture_context = tool({
             reuse_verified_skill_evidence: true,
           },
           answer_packet: {
-            source_windows: windows,
+            source_windows: annotatedComponentWindows,
             ...(hasRepositoryLayout ? { repository_layout: repositoryLayout } : {}),
+            ...(componentFileMethodOutlines.length > 0 ? { file_method_outlines: componentFileMethodOutlines } : {}),
             unresolved_topics: componentUnresolvedTopics,
             verified_claims: [],
             graph_status: {
-              available: true, commit_match: true, current_commit: preflight.current_commit,
+              available: true, commit_match: preflight.commit_match, current_commit: preflight.current_commit,
               freshness: preflight.freshness,
+              ...(componentStaleSet.size > 0 ? { partial_overlay: preflight.partial_overlay } : {}),
               use: windows.length === 0 ? "checked-component-scope"
                 : derivedComponentRoute ? "query-derived-component-navigation"
                 : componentLocators.some(locator => locator.source_delivered && locator.focus_basis === "graph-file-scope")
                   ? "file-scoped-component-navigation" : "named-component-navigation",
             },
           },
-          directive: retrievalEvidenceDirective("PARTIAL_FINAL", "Check each requested call or branch against the rows. Look up gaps in the component paths with parallel native read/grep calls in the same turn, or ov_verify for a known range. Do not start ov_retrieve_symbol_context in this closed discovery pass."),
+          directive: retrievalEvidenceDirective("PARTIAL_FINAL", `Check each requested call or branch against the rows. Look up gaps in the component paths with parallel native read/grep calls in the same turn, or ov_verify for a known range.${componentFileMethodOutlines.length > 0 ? " Check answer_packet.file_method_outlines for unread core methods deeper inside long delivered files (read or ov_verify those lines directly instead of stopping at file headers)." : ""}${componentStaleSet.size > 0 ? ` Graph runs in partial_overlay over committed topology; dirty worktree files (${[...componentStaleSet].slice(0, 5).join(", ")}) are overlaid with live disk reads.` : ""} Do not start ov_retrieve_symbol_context in this closed discovery pass.`),
         }, effectiveArchBudget, false))
       }
     }
@@ -11077,6 +12302,8 @@ export const architecture_context = tool({
           String(preflight.current_commit ?? ""),
           args.query,
           maxAnchors,
+          true,
+          subprojectRoots,
         )
     const stageCandidatePools: JsonObject[] = []
     const stageSelections: JsonObject[] = []
@@ -11090,6 +12317,7 @@ export const architecture_context = tool({
         hint,
         4,
         false,
+        subprojectRoots,
       )
       return { stage, hint, staged }
     }))
@@ -11257,7 +12485,7 @@ export const architecture_context = tool({
         const nonAux = allWins.filter((w: JsonObject) => !isAuxiliaryArchitectureWindowPath(String(w.repository_path ?? w.uri ?? "")))
         const aux = allWins.filter((w: JsonObject) => isAuxiliaryArchitectureWindowPath(String(w.repository_path ?? w.uri ?? "")))
         if (aux.length > 0) {
-          const filtered = nonAux.length >= 4 ? nonAux : [...nonAux, ...aux]
+          const filtered = nonAux.length >= 1 ? nonAux : [...nonAux, ...aux]
           resolved = {
             ...resolved,
             source_result: {
@@ -11882,11 +13110,37 @@ export const architecture_context = tool({
       supported_clauses: item.supported_clauses,
       missing_clauses: item.missing_clauses,
     }))
+    const staleOverlaySet = getStaleOverlayFileSet(preflight)
+    const annotatedAnswerWindows = staleOverlaySet.size > 0
+      ? answerWindows.map((w: JsonObject) => {
+          const rel = safeRelativeSourcePath(w?.repository_path)
+          return rel && staleOverlaySet.has(rel)
+            ? { ...w, worktree_overlay: "live-disk-dirty-file" }
+            : w
+        })
+      : answerWindows
+    const fileMethodOutlines = graph && annotatedAnswerWindows.length > 0
+      ? buildArchitectureFileOutlines(graph, annotatedAnswerWindows, { excludePaths: staleOverlaySet })
+      : []
+    const coreBackboneMap = largeArchitectureRepo && terminalStatus === "PARTIAL_FINAL"
+      ? buildCoreBackboneMap(
+          graph,
+          new Set(annotatedAnswerWindows.map((w: JsonObject) => String(w.repository_path ?? ""))),
+          subprojectRoots,
+          10,
+        )
+      : []
+    const secondarySubsystemsSummary = largeArchitectureRepo && terminalStatus === "PARTIAL_FINAL"
+      ? buildSecondarySubsystemsSummary(repositoryLayout, graph, subprojectRoots, 10)
+      : []
     const answerPacket = {
-      source_windows: answerWindows,
+      source_windows: annotatedAnswerWindows,
       ...(hasRepositoryLayout
         ? { repository_layout: repositoryLayout }
         : {}),
+      ...(fileMethodOutlines.length > 0 ? { file_method_outlines: fileMethodOutlines } : {}),
+      ...(coreBackboneMap.length > 0 ? { core_backbone_map: coreBackboneMap } : {}),
+      ...(secondarySubsystemsSummary.length > 0 ? { secondary_subsystems_summary: secondarySubsystemsSummary } : {}),
       ...architectureClaimBoundary(packetArchitectureCoverage),
       unresolved_topics: effectiveUnresolvedTopicsForDecision,
       partially_supported_topics: packetTopicCoverage.partially_supported_topics,
@@ -11897,9 +13151,10 @@ export const architecture_context = tool({
         graph_commit: preflight.graph_commit,
         current_commit: preflight.current_commit,
         freshness: preflight.freshness,
+        ...(staleOverlaySet.size > 0 ? { partial_overlay: preflight.partial_overlay } : {}),
         ...(selection.selected.some((item: JsonObject) => item.origin !== "openviking-semantic-rescue")
-          && resolved.graph_selection?.commit_match === true
-          ? { use: "graph-seed-navigation" }
+          && (resolved.graph_selection?.commit_match === true || staleOverlaySet.size > 0)
+          ? { use: staleOverlaySet.size > 0 ? "graph-seed-navigation-partial-overlay" : "graph-seed-navigation" }
           : {}),
       },
       limits: {
@@ -12004,11 +13259,11 @@ export const architecture_context = tool({
       directive: ordinaryTerminal && architecturePartial
         ? legacyAgentControlsEnabled()
           ? `PARTIAL_FINAL: stop OpenViking/Graphify discovery. Preserve verified packet evidence, then use ordinary repository tools only for these unresolved required topics before answering: ${unresolvedTopics.join(", ") || "none"}. For stage or flow assertions use only answer_packet.verified_claims; disclose gaps that baseline recovery cannot close.`
-          : retrievalEvidenceDirective("PARTIAL_FINAL", "Reuse the source windows. For unresolved relationships search for and read the call or declaration in the current source. Verify runtime flows and subsystem boundaries in source files (do not substitute docs/*.md for source line citations). Issue multiple independent native read/grep calls in parallel in the same turn, or ov_verify for a known range. Do not start ov_retrieve_symbol_context in this closed discovery pass.")
+          : retrievalEvidenceDirective("PARTIAL_FINAL", `Reuse the source windows. For unresolved relationships search for and read the call or declaration in the current source. Verify runtime flows and subsystem boundaries in source files (do not substitute docs/*.md for source line citations).${fileMethodOutlines.length > 0 ? " Check answer_packet.file_method_outlines for unread core methods deeper inside long delivered files (read or ov_verify those lines directly instead of stopping at file headers)." : ""}${coreBackboneMap.length > 0 ? " Use answer_packet.core_backbone_map for direct parallel native read calls instead of broad glob/grep scans." : ""}${secondarySubsystemsSummary.length > 0 ? " Cover relevant frontend/edge/subproject boundaries in answer_packet.secondary_subsystems_summary when describing repository subsystems." : ""}${staleOverlaySet.size > 0 ? ` Graph runs in partial_overlay over committed topology; dirty worktree files (${[...staleOverlaySet].slice(0, 5).join(", ")}) are overlaid with live disk reads.` : ""} Issue multiple independent native read/grep calls in parallel in the same turn, or ov_verify for a known range. Do not start ov_retrieve_symbol_context in this closed discovery pass.`)
         : ordinaryTerminal
           ? legacyAgentControlsEnabled()
             ? "CONTEXT_READY: for stage or flow assertions use only answer_packet.verified_claims; ground other architecture claims in answer_packet.source_windows, label inference_only_claims, and never state forbidden_flow_claims as established flow. Do not call another discovery or report tool."
-            : retrievalEvidenceDirective("CONTEXT_READY", "verified_claims, inference_only_claims, and forbidden_flow_claims describe this packet's evidence boundary, not restrictions on independently verified source.")
+            : retrievalEvidenceDirective("CONTEXT_READY", `verified_claims, inference_only_claims, and forbidden_flow_claims describe this packet's evidence boundary, not restrictions on independently verified source.${fileMethodOutlines.length > 0 ? " Check answer_packet.file_method_outlines for unread core methods deeper inside long delivered files (read or ov_verify those lines directly instead of stopping at file headers)." : ""}${staleOverlaySet.size > 0 ? ` Graph runs in partial_overlay over committed topology; dirty worktree files (${[...staleOverlaySet].slice(0, 5).join(", ")}) are overlaid with live disk reads.` : ""}`)
           : flowPartial
             ? `FLOW_CLOSURE_REQUIRED: missing stages ${packetArchitectureCoverage.missing_stages.join(", ") || "none"}; unproven handoffs ${packetArchitectureCoverage.unproven_handoffs.join(", ") || "none"}. Follow only required_next_tool, or report these explicit limits when no next tool is available.`
         : coverageContract.added_topics.length
@@ -12024,6 +13279,9 @@ export const architecture_context = tool({
       answer_packet: {
         source_windows: answerPacket.source_windows,
         ...(answerPacket.repository_layout ? { repository_layout: answerPacket.repository_layout } : {}),
+        ...(answerPacket.file_method_outlines ? { file_method_outlines: answerPacket.file_method_outlines } : {}),
+        ...(answerPacket.core_backbone_map ? { core_backbone_map: answerPacket.core_backbone_map } : {}),
+        ...(answerPacket.secondary_subsystems_summary ? { secondary_subsystems_summary: answerPacket.secondary_subsystems_summary } : {}),
         verified_claims: answerPacket.verified_claims,
         inference_only_claims: answerPacket.inference_only_claims,
         forbidden_flow_claims: answerPacket.forbidden_flow_claims,
@@ -12076,6 +13334,7 @@ export const prepare_change_impact = tool({
     }
     const onboardingGate = repositoryOnboardingGate(started)
     if (onboardingGate) return onboardingGate
+
     const resolved = parseToolOutput(await resolve_symbol_context.execute({
       root: args.root,
       symbols: args.symbols,
@@ -12252,6 +13511,8 @@ export const freshness = tool({
 export const verify = tool({
   description: "Read bounded current source by line range or literal within a known file, regardless of index freshness. Batch related ranges or literals in items.",
   args: {
+    context_lines: tool.schema.number().int().min(0).max(200).optional()
+      .describe("Optional top-level compatibility field ignored when items specify explicit start/end ranges or per-item context_lines"),
     items: tool.schema
       .array(
         tool.schema.union([
@@ -12259,12 +13520,21 @@ export const verify = tool({
             path: tool.schema.string().describe("Repository-relative file path"),
             start: tool.schema.number().int().min(1).default(1).describe("First one-based line (defaults to 1)"),
             end: tool.schema.number().int().min(1).optional().describe("Last one-based line (defaults to start + 79)"),
+            context_lines: tool.schema.number().int().min(0).max(200).optional().describe("Optional compatibility field ignored for explicit start/end ranges"),
           }).strict(),
           tool.schema.object({
             path: tool.schema.string().describe("Known repository-relative file path"),
             literal: tool.schema.string().min(1).max(240).describe("Case-sensitive substring on one source line"),
             context_lines: tool.schema.number().int().min(0).max(200).default(3).describe("Lines around literal match (values >12 are clamped to 12)"),
             limit: tool.schema.number().int().min(1).max(20).default(3),
+          }).strict(),
+          tool.schema.object({
+            path: tool.schema.string().describe("Repository-relative file path"),
+            start: tool.schema.number().int().min(1).describe("First one-based line for explicit range (takes precedence over optional literal)"),
+            end: tool.schema.number().int().min(1).optional().describe("Last one-based line (defaults to start + 79)"),
+            literal: tool.schema.string().min(1).max(240).describe("Optional compatibility literal ignored when explicit start/end range is provided"),
+            context_lines: tool.schema.number().int().min(0).max(200).optional().describe("Optional compatibility field ignored for explicit start/end ranges"),
+            limit: tool.schema.number().int().min(1).max(20).optional().describe("Optional compatibility field ignored for explicit start/end ranges"),
           }).strict(),
         ]),
       )
@@ -12280,6 +13550,25 @@ export const verify = tool({
     const skipped = []
     const literalSources = new Map<string, Promise<string[] | undefined>>()
     const literalResults = []
+    const stateBefore = getState(context)
+    const verifyLimit = limitsForState(stateBefore).verify
+    if (
+      !stateBefore.artifactMode
+      && !legacyAgentControlsEnabled()
+      && !stateBefore.finalized
+      && stateBefore.usage.verify >= verifyLimit
+    ) {
+      return compact({
+        status: "VERIFY_BUDGET_EXHAUSTED",
+        executed: false,
+        next_action: "switch_to_native_read",
+        files: [],
+        errors: [],
+        requested_items: args.items.slice(0, 8),
+        directive: `OpenViking verify budget (${stateBefore.usage.verify}/${verifyLimit}, profile=${stateBefore.profile}) is exhausted for this session. Immediately switch to parallel native read/grep calls on requested_items in the next turn; do not call ov_verify again.`,
+        _budget: noChargeBudget(stateBefore, "verify"),
+      })
+    }
     const budget = consumeBudget(context, "verify")
     let remainingLines = 400
     const files = []
@@ -12290,10 +13579,10 @@ export const verify = tool({
       skipped.push({ path: overflow.path, reason: "8-item batch limit clamped" })
     }
     for (const item of acceptedItems) {
-      if (!("literal" in item)) {
-        const start = item.start ?? 1
-        const end = item.end ?? (start + 79)
-        executableItems.push({ ...item, start, end })
+      if (!("literal" in item) || ("start" in item && typeof item.start === "number")) {
+        const start = ("start" in item && typeof item.start === "number") ? item.start : 1
+        const end = ("end" in item && typeof item.end === "number") ? item.end : (start + 79)
+        executableItems.push({ path: item.path, start, end })
         continue
       }
       if (!literalSources.has(item.path)) {
@@ -12330,7 +13619,7 @@ export const verify = tool({
         continue
       }
       const requested = item.end - item.start + 1
-      const granted = Math.min(requested, 80, remainingLines)
+      const granted = Math.min(requested, 220, remainingLines)
 
       const resolved = path.resolve(worktree, item.path)
       if (resolved !== worktree && !resolved.startsWith(`${worktree}${path.sep}`)) {
@@ -12372,7 +13661,7 @@ export const verify = tool({
         truncated: end < Math.min(item.end, lines.length),
         remaining_requested_lines: Math.max(0, Math.min(item.end, lines.length) - end),
         next_window: end < Math.min(item.end, lines.length)
-          ? { start: end + 1, end: Math.min(item.end, end + 80) }
+          ? { start: end + 1, end: Math.min(item.end, end + 220) }
           : null,
         content: lines
           .slice(start - 1, end)
@@ -12384,12 +13673,23 @@ export const verify = tool({
     }
     if (!files.length) refundBudget(context, "verify")
     const state = getState(context)
+    const truncatedRanges = files
+      .filter((f) => f.truncated && f.next_window)
+      .map((f) => ({
+        path: f.path,
+        unread_range: `${f.next_window.start}-${Math.min(f.requested_range.end, f.total_lines)}`,
+        remaining_lines: f.remaining_requested_lines,
+      }))
     return compact({
       files,
       errors,
       skipped,
       count: files.length,
       ...(literalResults.length ? { literal_results: literalResults } : {}),
+      ...(truncatedRanges.length ? {
+        truncated_ranges: truncatedRanges,
+        directive: `VERIFY_TRUNCATED: ${truncatedRanges.map((t) => `${t.path}:${t.unread_range} (${t.remaining_lines} lines unread)`).join(", ")}. Read or ov_verify the unread tail before drawing conclusions on truncated sections.`,
+      } : {}),
       _budget: files.length
         ? budget
         : { ...budget, charged: 0, used: state.usage.verify, remaining: PROFILE_LIMITS[state.profile].verify - state.usage.verify },

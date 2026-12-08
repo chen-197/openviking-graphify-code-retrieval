@@ -1,5 +1,7 @@
 [CmdletBinding()]
 param(
+    [ValidateSet("auto", "lazy", "retrieval")]
+    [string]$ToolProfile = "auto",
     [switch]$ProviderDoctor
 )
 
@@ -22,21 +24,51 @@ $skills = & $launcher debug skill | ConvertFrom-Json
 if (-not ($skills | Where-Object { $_.name -eq "openviking-graphify-code-retrieval" })) { throw "SKILL load check failed." }
 Write-Output "skill_load=pass"
 
-$params = @{
+$resolvedProfile = $ToolProfile
+if ($resolvedProfile -eq "auto") {
+    $ovToolFile = Join-Path $HOME ".config\opencode\tools\ov.ts"
+    if (Test-Path -LiteralPath $ovToolFile -PathType Leaf) {
+        $toolContent = Get-Content -Raw -Path $ovToolFile
+        if ($toolContent -match "lazy-tool-runtime|opencode-lazy-tools") {
+            $resolvedProfile = "lazy"
+        } else {
+            $resolvedProfile = "retrieval"
+        }
+    } else {
+        $resolvedProfile = "retrieval"
+    }
+}
+Write-Output "tool_profile=$resolvedProfile"
+
+$beginInput = @{
     task = "architecture"; profile = "compact"; graph_mode = "off"
     routing_objective = "balanced"; startup_mode = "fast"; artifact_mode = $false
     required_topics = @("deployment"); required_inventories = @()
     root = "viking://resources/code-source"
-} | ConvertTo-Json -Compress
-$outer = & $launcher debug agent build --tool ov_begin --params $params | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0) { throw "OpenCode ov_begin check failed." }
+}
+
+if ($resolvedProfile -eq "lazy") {
+    $paramsJson = @{ operation = "ov_begin"; input = $beginInput } | ConvertTo-Json -Depth 5 -Compress
+    $paramsArg = if ($PSVersionTable.PSVersion.Major -lt 7) { $paramsJson -replace '"', '\"' } else { $paramsJson }
+    $outer = & $launcher debug agent build --tool ov_call --params $paramsArg | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw "OpenCode ov_call check failed." }
+} else {
+    $paramsJson = $beginInput | ConvertTo-Json -Depth 5 -Compress
+    $paramsArg = if ($PSVersionTable.PSVersion.Major -lt 7) { $paramsJson -replace '"', '\"' } else { $paramsJson }
+    $outer = & $launcher debug agent build --tool ov_begin --params $paramsArg | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw "OpenCode ov_begin check failed." }
+}
 $result = $outer.result.output | ConvertFrom-Json
 $parts = @{}
 foreach ($item in $result.startup.parts) { $parts[$item.name] = $item }
 if (-not $result.started -or -not $parts.status.ok -or -not $parts.map.ok) {
-    throw "OpenCode ov_begin did not complete startup."
+    throw "OpenCode $resolvedProfile startup check did not complete startup."
 }
-Write-Output "opencode_ov_begin=pass"
+if ($resolvedProfile -eq "lazy") {
+    Write-Output "opencode_ov_call=pass"
+} else {
+    Write-Output "opencode_ov_begin=pass"
+}
 
 if ($ProviderDoctor) {
     $credentialPath = Join-Path $HOME ".openviking\ark-key.clixml"

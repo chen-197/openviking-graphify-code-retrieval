@@ -1688,7 +1688,7 @@ export function isUiPresentationPath(file: string): boolean {
 }
 
 export function isSecondarySubsystemPath(file: string): boolean {
-  return /(?:^|\/)(?:frontend|tui|tools|integrations|scripts|skills|deploy)(?:\/|$)/i.test(
+  return /(?:^|\/)(?:frontend|tui|tools|integrations|scripts|skills|deploy|extensions|plugins|addons|im_platforms)(?:\/|$)/i.test(
     String(file ?? "").replace(/\\/g, "/"),
   )
 }

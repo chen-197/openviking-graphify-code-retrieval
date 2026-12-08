@@ -20,7 +20,7 @@ PRE_V458_RE = re.compile(r"v4\.(?:[0-4][0-9]|5[0-7])(?:\b|-dev)", re.IGNORECASE)
 UNIVERSAL_ROOT_FILES = {
     "LICENSE",
     "README.md",
-    "RELEASE-NOTES-V5.3.7.zh-CN.md",
+    "RELEASE-NOTES-V5.4.4.zh-CN.md",
     "RELEASE-MANIFEST.json",
     "TECHNICAL-WHITEPAPER.zh-CN.md",
     "deploy-windows.ps1",
@@ -65,7 +65,7 @@ def main() -> int:
     assert re.search(rf"^name:\s*{re.escape(SKILL_ID)}\s*$", skill_text, re.MULTILINE)
     assert "Graphify" in skill_text and "OpenViking" in skill_text
     manifest = json.loads((universal / "RELEASE-MANIFEST.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "5.3.7"
+    assert manifest["version"] == "5.4.4"
     assert manifest["skill_id"] == SKILL_ID
     assert manifest["license"] == "MIT"
     for relative, expected_hash in manifest["sha256"].items():
@@ -114,6 +114,60 @@ def main() -> int:
     assert manifest["validation"]["v537_full_ab_3arm"]["preload_beats_native"] is True
     assert manifest["validation"]["v537_full_ab_3arm"]["arch_aux_windows_60runs"] == 0
     assert manifest["validation"]["v537_full_ab_3arm"]["upstream_failures_60runs"] == 0
+    assert manifest["validation"]["v538_friction_fixes"]["offline_cases"] == 20
+    assert manifest["validation"]["v538_friction_fixes"]["ov_verify_soft_degrade"] is True
+    assert manifest["validation"]["v538_friction_fixes"]["ov_grep_path_and_include"] is True
+    assert manifest["validation"]["v538_friction_fixes"]["focused_single_symbol_delegation"] is True
+    assert manifest["validation"]["v538_friction_fixes"]["aux_filter_non_aux_ge_1"] is True
+    assert manifest["validation"]["v538_friction_fixes"]["large_repo_budget_broad_guarded"] is True
+    assert manifest["validation"]["v538_friction_fixes"]["ov_errors_v538"] == 0
+    assert manifest["validation"]["v538_friction_fixes"]["discovery_locks_v538"] == 0
+    assert manifest["validation"]["v538_friction_fixes"]["arch_aux_windows_v538"] == 0
+    assert manifest["validation"]["v538_friction_fixes"]["skill_chars"] == 5044
+    assert manifest["validation"]["v539_entry_window_and_verify"]["offline_cases"] == 22
+    assert manifest["validation"]["v539_entry_window_and_verify"]["second_hop_full_entry_handler"] is True
+    assert manifest["validation"]["v539_entry_window_and_verify"]["windows_verifier_lazy_and_retrieval"] is True
+    assert manifest["validation"]["v539_entry_window_and_verify"]["linux_verifier_lazy_and_retrieval"] is True
+    assert manifest["validation"]["v539_entry_window_and_verify"]["windows_live_verify_lazy"] == "pass"
+    assert manifest["validation"]["v539_entry_window_and_verify"]["skill_chars"] == 5044
+    assert manifest["validation"]["v5310_large_repo_backbone"]["offline_cases"] == 25
+    assert manifest["validation"]["v5310_large_repo_backbone"]["primary_core_seed_deep_bucketing"] is True
+    assert manifest["validation"]["v5310_large_repo_backbone"]["dominant_package_root_filter"] is True
+    assert manifest["validation"]["v5310_large_repo_backbone"]["core_backbone_map_zero_io"] is True
+    assert manifest["validation"]["v5310_large_repo_backbone"]["concurrent_symbol_readiness_guard"] is True
+    assert manifest["validation"]["v5310_large_repo_backbone"]["live_runs"] == 6
+    assert manifest["validation"]["v5310_large_repo_backbone"]["ov_errors_v5310"] == 0
+    assert manifest["validation"]["v5310_large_repo_backbone"]["arch_aux_windows_v5310"] == 0
+    assert manifest["validation"]["v5310_large_repo_backbone"]["combined_wall_delta_pct"] <= -10.0
+    assert manifest["validation"]["v5310_large_repo_backbone"]["blind_2task_v5310_mean"] >= manifest["validation"]["v5310_large_repo_backbone"]["blind_2task_baseline_mean"] - 0.34
+    assert manifest["validation"]["v5310_large_repo_backbone"]["skill_chars"] == 5045
+    assert manifest["validation"]["v5310_full_ab_3arm"]["new_runs"] == 60
+    assert manifest["validation"]["v5310_full_ab_3arm"]["jiuwenswarm_clean_reruns"] == 12
+    assert manifest["validation"]["v540_backbone_and_zero_err"]["offline_cases"] == 29
+    assert manifest["validation"]["v540_backbone_and_zero_err"]["resolve_symbol_compat_fields"] is True
+    assert manifest["validation"]["v540_backbone_and_zero_err"]["verify_range_context_lines_compat"] is True
+    assert manifest["validation"]["v540_backbone_and_zero_err"]["backbone_dto_util_filtered"] is True
+    assert manifest["validation"]["v540_backbone_and_zero_err"]["backbone_surfaces_agent_runtime"] is True
+    assert manifest["validation"]["v540_backbone_and_zero_err"]["secondary_subsystems_summary_zero_io"] is True
+    assert manifest["validation"]["v540_backbone_and_zero_err"]["preload_runs"] == 6
+    assert manifest["validation"]["v540_backbone_and_zero_err"]["ov_errors_v540_preload"] == 0
+    assert manifest["validation"]["v540_backbone_and_zero_err"]["arch_aux_windows_v540_preload"] == 0
+    assert manifest["validation"]["v540_backbone_and_zero_err"]["preload_wall_s_v540"] <= 60.0
+    assert manifest["validation"]["v540_backbone_and_zero_err"]["skill_chars"] == 5044
+    assert manifest["validation"]["v542_full_ab_and_compat"]["unit_tests_passed"] == 39
+    assert manifest["validation"]["v542_full_ab_and_compat"]["ps51_psscriptroot_fix"] is True
+    assert manifest["validation"]["v542_full_ab_and_compat"]["cross_file_entry_caller_bridge"] is True
+    assert manifest["validation"]["v542_full_ab_and_compat"]["compat_guards_count"] == 4
+    assert manifest["validation"]["v542_full_ab_and_compat"]["jiuwenswarm_local_fact1_perfect_3_of_3"] is True
+    assert manifest["validation"]["v542_full_ab_and_compat"]["ondemand_local5_beats_native"] is True
+    assert manifest["validation"]["v542_full_ab_and_compat"]["preload_all10_range"] == 0.0
+    assert manifest["validation"]["v542_full_ab_and_compat"]["arch5_ov_errors"] == 0
+    assert manifest["validation"]["v543_delegate_tail_and_compat"]["unit_tests_passed"] == 42
+    assert manifest["validation"]["v543_delegate_tail_and_compat"]["delegate_tail_truncation_hint"] is True
+    assert manifest["validation"]["v543_delegate_tail_and_compat"]["delegate_peer_methods_zero_io"] is True
+    assert manifest["validation"]["v543_delegate_tail_and_compat"]["verify_mixed_range_literal_compat"] is True
+    assert manifest["validation"]["v543_delegate_tail_and_compat"]["jiuwenswarm_local_ondemand_6run_ov_errors"] == 0
+    assert manifest["validation"]["v543_delegate_tail_and_compat"]["jiuwenswarm_local_ondemand_6run_blind_mean"] == 3.8333
     assert isinstance(manifest["validation"]["new_model_calls"], int)
     assert manifest["validation"]["new_model_calls"] >= 0
     assert manifest["historical_model_baseline"]["applies_to_v5_source_hashes"] is False
@@ -166,6 +220,7 @@ def main() -> int:
     assert "readyCount" in windows_ready
     assert "WindowStyle Hidden" in windows_ready
     windows_verifier = (universal / "verify-windows-deployment.ps1").read_text(encoding="utf-8")
+    assert "--tool ov_call" in windows_verifier
     assert "--tool ov_begin" in windows_verifier
     assert "ProviderDoctor" in windows_verifier
     windows_installer = (target / "scripts/install-opencode-tools.ps1").read_text(encoding="utf-8")
@@ -208,7 +263,7 @@ def main() -> int:
             for name in names:
                 relative = PurePosixPath(name)
                 if relative.name.startswith("RELEASE-NOTES-"):
-                    assert relative.name == "RELEASE-NOTES-V5.3.7.zh-CN.md", f"prior release notes in archive: {name}"
+                    assert relative.name == "RELEASE-NOTES-V5.4.4.zh-CN.md", f"prior release notes in archive: {name}"
                 assert relative.parts[0] in {SKILL_ID, "runtime"} or (
                     len(relative.parts) == 1 and relative.name in UNIVERSAL_ROOT_FILES
                 ), name
