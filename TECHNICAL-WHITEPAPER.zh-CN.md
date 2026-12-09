@@ -267,7 +267,7 @@ OPENVIKING_TOOL_PROFILE=lazy bash ./openviking-graphify-code-retrieval/scripts/i
 > **可选性能优化（`opencode.jsonc` 预加载 `SKILL.md`）**：若高频分析大型仓库/整体架构、希望跳过默认首轮 `skill()` 往返并追求最快端到端延迟，可在 `~/.config/opencode/opencode.jsonc` 加入 `"instructions": ["~/.config/opencode/skills/openviking-graphify-code-retrieval/SKILL.md"]`。`v5.4.4` 全量 60 轮 A/B 实测：`preload` 达成 **`30/30` 首请求注入**，均时 **`36.06s`（`-8.7%` vs Native）**、`Arch-5` **`24.33 > Native 24.00`**（`49.81s -12.6% / -56.5%` Tokens）且 `All-10` 取得 **`42.67 > Native 42.00`**（分差 `0.5`、`0/30` 报错）；而默认 **`ondemand` 按需加载**无需常驻 `~5 KB` 固定指令，全量 **`43.33 / 46`**、`-49.6%` Tokens、`Local-5` **`19.50 > Native 18.00`**（5 题全部领先、`97.78%` 真实锚点）且 **`0/30` 报错**，仍为日常最推荐默认模式。**勿**叠加 `permission.skill.<name>: "deny"`，否则显式点名时会触发权限拒绝报错。
 
 ### 7.3 发布包校验与安全卸载
-- 执行 `python validate-release.py --skill-source openviking-graphify-code-retrieval --universal . [--zip dist/openviking-graphify-code-retrieval-v5.4.4.zip]`，核对发布清单中的 SHA-256、零凭据扫描、部署契约与“仅含当前版本发布说明（48 归档项）”规则。
+- 执行 `python validate-release.py --skill-source openviking-graphify-code-retrieval --universal .`，核对清单中的文件哈希、凭据扫描和部署约定。校验独立归档时，可额外传入 `--zip` 和 ZIP 路径。
 - 执行 `uninstall-linux.sh` / `uninstall-windows.ps1` 默认只移除 SKILL 并比对共享副本哈希，安全保留仓库源码、`.knowledge-graph`、OpenViking 索引与 `skill-backups/`；移除虚拟环境需显式加 `--remove-runtime` / `-RemoveRuntime`，清理数据与凭据需双确认 `--purge-data --yes` / `-PurgeData -Yes`。
 
 ### 7.4 SKILL 与部署/安装脚本全景文件解读（48 项发行文件）

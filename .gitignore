@@ -7,3 +7,6 @@ __pycache__/
 *.clixml
 ov.conf
 ovcli.conf
+
+# Release archives are uploaded separately to GitHub Releases.
+/dist/

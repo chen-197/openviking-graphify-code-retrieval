@@ -2,7 +2,7 @@
 
 当前发布版为 **v5.4.4**，适用于 OpenCode。SKILL 用 Graphify 缩小符号、调用关系和架构入口的查找范围，再用 OpenViking 或工作树源码核对，返回带路径和行号的证据。精确文件或行号查询可直接读取源码。回答形式由任务决定，报告为可选产物。
 
-[下载 ZIP](dist/openviking-graphify-code-retrieval-v5.4.4.zip) · [SHA-256](dist/SHA256SUMS) · [发布说明](RELEASE-NOTES-V5.4.4.zh-CN.md) · [技术白皮书](TECHNICAL-WHITEPAPER.zh-CN.md)
+[发布说明](RELEASE-NOTES-V5.4.4.zh-CN.md) · [技术白皮书](TECHNICAL-WHITEPAPER.zh-CN.md)
 
 ## 在已配置的 OpenCode 中安装
 
@@ -56,7 +56,7 @@ opencode debug skill
 在本仓库根目录运行以下离线检查。Linux 可按系统环境把 `python` 换为 `python3`。
 
 ```text
-python validate-release.py --skill-source openviking-graphify-code-retrieval --universal . --zip dist/openviking-graphify-code-retrieval-v5.4.4.zip
+python validate-release.py --skill-source openviking-graphify-code-retrieval --universal .
 ```
 
 ## 许可

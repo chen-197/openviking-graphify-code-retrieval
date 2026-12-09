@@ -8,7 +8,7 @@
   "sha256": {
     "LICENSE": "0f3e609dd7db904b7f8ee46e4a63e7af47a1ab1b6e3070fc7b07d54fb38c7c3a",
     "RELEASE-NOTES-V5.4.4.zh-CN.md": "f6294a5173b352d37467ac611e5d76fbbb0f83161b9cfcefd8329644cdc0ebbf",
-    "TECHNICAL-WHITEPAPER.zh-CN.md": "fa1726c3256fccd50414f973d8c2192c90a46801fe0854fd43e6ed879f4d9b68",
+    "TECHNICAL-WHITEPAPER.zh-CN.md": "dd159a873e5ccb4f01e40fcf3bf8e133e6e61e453fbc6d839d46878f4589e0e0",
     "deploy-linux.sh": "44a45da316d7a63ba387ade7718b9d805b35610c9400d714797297b5e6714952",
     "deploy-windows.ps1": "c80225aa6256044e67d579ed7caea58cb51078da3bc68a7502b326d5d1452988",
     "openviking-graphify-code-retrieval/SKILL.md": "85708395fb62d13daebba46c2a92268103256f736f1c721c0dcefe0b5068f538",
