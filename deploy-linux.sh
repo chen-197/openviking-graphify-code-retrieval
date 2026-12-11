@@ -28,6 +28,14 @@ for command in python3 curl jq npm rg sha256sum sha512sum tar systemctl zstd; do
     exit 2
   fi
 done
+if [[ "$HOME" == *[[:space:]]* ]]; then
+  echo "HOME directory containing whitespace is not supported for systemd user units: $HOME" >&2
+  exit 2
+fi
+if ! systemctl --user show-environment >/dev/null 2>&1; then
+  echo "systemd user session is unavailable. In WSL2 enable systemd=true in /etc/wsl.conf (then restart WSL), or use scripts/install-opencode-tools.sh for SKILL-only install." >&2
+  exit 2
+fi
 
 venv="$HOME/.local/share/openviking-venv"
 config_dir="$HOME/.openviking"
@@ -70,7 +78,12 @@ fi
 case "$(uname -m)" in
   x86_64)
     opencode_package="opencode-linux-x64"
-    opencode_sha512="e8ea813614079497a3341753e4e06b5f22f0016470737ce610c60a29abd6bb733b46972e3b4e3861dad6ebc66c89e53fafd85665cf096f5b0d1ee6f89067430f"
+    default_opencode_sha512="e8ea813614079497a3341753e4e06b5f22f0016470737ce610c60a29abd6bb733b46972e3b4e3861dad6ebc66c89e53fafd85665cf096f5b0d1ee6f89067430f"
+    if [[ "$OPENCODE_VERSION" != "1.18.1" && -z "${OPENCODE_SHA512:-}" ]]; then
+      echo "OPENCODE_SHA512 must be set when overriding OPENCODE_VERSION=$OPENCODE_VERSION." >&2
+      exit 2
+    fi
+    opencode_sha512="${OPENCODE_SHA512:-$default_opencode_sha512}"
     ;;
   *)
     echo "This pinned installer currently supports Linux x86_64 only." >&2
@@ -112,7 +125,14 @@ install -d -m 700 "$skill_backup_dir"
 skill_backup_stamp=$(date +%Y%m%d%H%M%S)
 for existing_skill in "$skill_target" "$legacy_skill_target"; do
   if [[ -e "$existing_skill" ]]; then
-    mv "$existing_skill" "$skill_backup_dir/$(basename "$existing_skill")-$skill_backup_stamp"
+    base_backup="$skill_backup_dir/$(basename "$existing_skill")-$skill_backup_stamp"
+    backup="$base_backup"
+    suffix=1
+    while [[ -e "$backup" ]]; do
+      backup="$base_backup-$suffix"
+      suffix=$((suffix + 1))
+    done
+    mv "$existing_skill" "$backup"
   fi
 done
 install -d -m 700 "$(dirname "$skill_target")"
@@ -278,7 +298,11 @@ else
 fi
 echo "OpenViking provider choice is independent of the OpenCode Agent provider and model."
 echo "For an OpenCode systemd server, put Agent-specific environment variables in $opencode_agent_env."
-echo "The user services are running for the current session but are not enabled at boot."
+if [[ -s "$config_dir/ov.conf" ]]; then
+  echo "The user services are running for the current session but are not enabled at boot."
+else
+  echo "The user services are installed (not enabled at boot) and will start once ov.conf is configured."
+fi
 echo "Manage them with ~/.local/bin/openviking-code-runtime {start|status|stop|run|attach|logs}."
 if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
   echo "WSL only: to keep the distribution alive after closing terminals, run runtime/openviking-code-runtime.ps1 start from Windows."

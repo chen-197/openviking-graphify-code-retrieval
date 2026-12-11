@@ -21,7 +21,7 @@ if ($PurgeData) { $RemoveRuntime = $true }
 $homeFull = [IO.Path]::GetFullPath($HomeDir).TrimEnd('\', '/')
 if ($homeFull -eq [IO.Path]::GetPathRoot($homeFull)) { throw "Refusing to use a filesystem root as HomeDir." }
 $configFull = [IO.Path]::GetFullPath($ConfigDir).TrimEnd('\', '/')
-$packageRoot = $PSScriptRoot
+$packageRoot = if ($PSScriptRoot) { $PSScriptRoot } elseif ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { (Get-Location).Path }
 
 function Remove-ExactTree {
     param([string]$Path, [string[]]$Allowed)
@@ -62,7 +62,8 @@ if ($RemoveRuntime) {
             $server = Get-CimInstance Win32_Process -Filter "ProcessId=$serverPid" -ErrorAction SilentlyContinue
             if ($server -and $server.CommandLine -like "*openviking-server*") {
                 if ($PSCmdlet.ShouldProcess("PID $serverPid", "Stop OpenViking server")) {
-                    Stop-Process -Id $serverPid -ErrorAction SilentlyContinue
+                    Stop-Process -Id $serverPid -Force -ErrorAction SilentlyContinue
+                    Wait-Process -Id $serverPid -Timeout 10 -ErrorAction SilentlyContinue
                 }
             } elseif ($server) {
                 Write-Output "PRESERVED_UNRELATED_PROCESS PID=$serverPid"
@@ -71,12 +72,23 @@ if ($RemoveRuntime) {
         if ($PSCmdlet.ShouldProcess($pidFile, "Remove stale OpenViking PID file")) { Remove-Item -LiteralPath $pidFile -Force }
     }
 
+    $venv = Join-Path $homeFull ".local\share\openviking-venv"
+    $venvPrefix = ([IO.Path]::GetFullPath($venv).TrimEnd('\', '/')) + '\'
+    $venvServers = @(Get-CimInstance Win32_Process -Filter "Name='openviking-server.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        $_.ExecutablePath -and ([IO.Path]::GetFullPath($_.ExecutablePath)).StartsWith($venvPrefix, [StringComparison]::OrdinalIgnoreCase)
+    })
+    foreach ($srvProc in $venvServers) {
+        if ($PSCmdlet.ShouldProcess("PID $($srvProc.ProcessId)", "Stop OpenViking runtime server")) {
+            Stop-Process -Id ([int]$srvProc.ProcessId) -Force -ErrorAction SilentlyContinue
+            Wait-Process -Id ([int]$srvProc.ProcessId) -Timeout 10 -ErrorAction SilentlyContinue
+        }
+    }
+
     foreach ($name in @("openviking-ready.ps1", "opencode-openviking.ps1")) {
         Remove-OwnedRuntimeFile `
             -Installed (Join-Path $homeFull ".local\bin\$name") `
             -Source (Join-Path $packageRoot "runtime\$name")
     }
-    $venv = Join-Path $homeFull ".local\share\openviking-venv"
     Remove-ExactTree -Path $venv -Allowed @($venv)
 }
 

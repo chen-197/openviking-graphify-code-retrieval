@@ -11,16 +11,37 @@ $venv = Join-Path $HOME ".local\share\openviking-venv"
 $ov = Join-Path $venv "Scripts\ov.exe"
 $launcher = Join-Path $localBin "opencode-openviking.ps1"
 
+function Invoke-NativeSafe {
+    param([string]$FilePath, [string[]]$Arguments = @(), [switch]$CaptureStdout)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        if ($CaptureStdout) {
+            $out = & $FilePath @Arguments 2>$null
+            return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out }
+        } else {
+            & $FilePath @Arguments
+            return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $null }
+        }
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
 & (Join-Path $localBin "openviking-ready.ps1") | Out-Null
-$health = @(& $ov health -o json) | Where-Object { $_ -is [string] -and $_.Trim().StartsWith("{") } | Select-Object -Last 1 | ConvertFrom-Json
+$healthRes = Invoke-NativeSafe $ov @("health", "-o", "json") -CaptureStdout
+if ($healthRes.ExitCode -ne 0) { throw "OpenViking health check failed." }
+$health = @($healthRes.Output) | Where-Object { $_ -is [string] -and $_.Trim().StartsWith("{") } | Select-Object -Last 1 | ConvertFrom-Json
 if (-not ($health.result.healthy -or $health.result.is_healthy)) { throw "OpenViking health check failed." }
 Write-Output "openviking_health=pass"
 
 $env:OPENCODE_DISABLE_MODELS_FETCH = "true"
-& $launcher debug config | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "OpenCode config check failed." }
+$cfgRes = Invoke-NativeSafe $launcher @("debug", "config") -CaptureStdout
+if ($cfgRes.ExitCode -ne 0) { throw "OpenCode config check failed." }
 Write-Output "opencode_config=pass"
-$skills = & $launcher debug skill | ConvertFrom-Json
+$skillRes = Invoke-NativeSafe $launcher @("debug", "skill") -CaptureStdout
+if ($skillRes.ExitCode -ne 0) { throw "SKILL load check failed." }
+$skills = $skillRes.Output | ConvertFrom-Json
 if (-not ($skills | Where-Object { $_.name -eq "openviking-graphify-code-retrieval" })) { throw "SKILL load check failed." }
 Write-Output "skill_load=pass"
 
@@ -50,13 +71,29 @@ $beginInput = @{
 if ($resolvedProfile -eq "lazy") {
     $paramsJson = @{ operation = "ov_begin"; input = $beginInput } | ConvertTo-Json -Depth 5 -Compress
     $paramsArg = if ($PSVersionTable.PSVersion.Major -lt 7) { $paramsJson -replace '"', '\"' } else { $paramsJson }
-    $outer = & $launcher debug agent build --tool ov_call --params $paramsArg | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0) { throw "OpenCode ov_call check failed." }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $toolOut = & $launcher debug agent build --tool ov_call --params $paramsArg 2>$null
+        $toolExit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($toolExit -ne 0) { throw "OpenCode ov_call check failed." }
+    $outer = $toolOut | ConvertFrom-Json
 } else {
     $paramsJson = $beginInput | ConvertTo-Json -Depth 5 -Compress
     $paramsArg = if ($PSVersionTable.PSVersion.Major -lt 7) { $paramsJson -replace '"', '\"' } else { $paramsJson }
-    $outer = & $launcher debug agent build --tool ov_begin --params $paramsArg | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0) { throw "OpenCode ov_begin check failed." }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $toolOut = & $launcher debug agent build --tool ov_begin --params $paramsArg 2>$null
+        $toolExit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($toolExit -ne 0) { throw "OpenCode ov_begin check failed." }
+    $outer = $toolOut | ConvertFrom-Json
 }
 $result = $outer.result.output | ConvertFrom-Json
 $parts = @{}
@@ -80,8 +117,8 @@ if ($ProviderDoctor) {
             $env:OPENVIKING_ARK_API_KEY = $credential.GetNetworkCredential().Password
         }
         $env:LITELLM_LOCAL_MODEL_COST_MAP = "True"
-        & (Join-Path $venv "Scripts\openviking-server.exe") doctor --config (Join-Path $HOME ".openviking\ov.conf")
-        $doctorExitCode = $LASTEXITCODE
+        $docRes = Invoke-NativeSafe (Join-Path $venv "Scripts\openviking-server.exe") @("doctor", "--config", (Join-Path $HOME ".openviking\ov.conf"))
+        $doctorExitCode = $docRes.ExitCode
     } finally {
         [Environment]::SetEnvironmentVariable("OPENVIKING_ARK_API_KEY", $previousKey, "Process")
         [Environment]::SetEnvironmentVariable("LITELLM_LOCAL_MODEL_COST_MAP", $previousCostMap, "Process")

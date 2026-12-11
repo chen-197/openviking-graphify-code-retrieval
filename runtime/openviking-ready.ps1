@@ -86,14 +86,20 @@ function Test-RecordedOpenVikingProcess {
 }
 
 function Test-Ready {
-    $healthOutput = @(& $ov health -o json 2>$null)
-    if ($LASTEXITCODE -ne 0) { return $false }
-    $health = Get-LastJson $healthOutput
-    if (-not $health) { return $false }
-    $grepOutput = @(& $ov grep "__OPENVIKING_READY_PROBE_9f3c__" -u viking://resources -n 1 -o json 2>$null)
-    if ($LASTEXITCODE -ne 0) { return $false }
-    $grep = Get-LastJson $grepOutput
-    return $null -ne $grep -and $grep.ok -eq $true
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $healthOutput = @(& $ov health -o json 2>$null)
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $health = Get-LastJson $healthOutput
+        if (-not $health) { return $false }
+        $grepOutput = @(& $ov grep "__OPENVIKING_READY_PROBE_9f3c__" -u viking://resources -n 1 -o json 2>$null)
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $grep = Get-LastJson $grepOutput
+        return $null -ne $grep -and $grep.ok -eq $true
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
 }
 
 if (-not (Test-Ready)) {

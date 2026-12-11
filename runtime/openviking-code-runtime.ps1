@@ -15,8 +15,26 @@ $stateFile = Join-Path $stateDir ("keepalive-{0}.json" -f $Distro)
 $stdoutLog = Join-Path $stateDir ("keepalive-{0}.out.log" -f $Distro)
 $stderrLog = Join-Path $stateDir ("keepalive-{0}.err.log" -f $Distro)
 $wsl = Join-Path $env:SystemRoot 'System32\wsl.exe'
-$linuxHome = (& $wsl -d $Distro -- sh -lc 'printf %s "$HOME"').Trim()
-if ($LASTEXITCODE -ne 0 -or -not $linuxHome.StartsWith('/')) {
+function Invoke-WslCommand {
+    param([string[]]$Arguments = @())
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $wsl @Arguments
+        return $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+$prevEapHome = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    $linuxHome = ((& $wsl -d $Distro -- sh -lc 'printf %s "$HOME"' 2>$null) | Out-String).Trim()
+    $homeExitCode = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $prevEapHome
+}
+if ($homeExitCode -ne 0 -or -not $linuxHome.StartsWith('/')) {
     throw "Unable to resolve the default Linux home for $Distro."
 }
 $linuxRuntime = "$linuxHome/.local/bin/openviking-code-runtime"
@@ -24,9 +42,10 @@ $linuxKeepalive = "$linuxHome/.local/bin/openviking-code-keepalive"
 
 function Invoke-WslRuntime {
     param([string[]]$RuntimeArguments = @())
-    & $wsl -d $Distro -- $linuxRuntime @RuntimeArguments
-    if ($LASTEXITCODE -ne 0) {
-        throw "WSL runtime command failed with exit code $LASTEXITCODE."
+    $rtArgs = @('-d', $Distro, '--', $linuxRuntime) + $RuntimeArguments
+    $rc = Invoke-WslCommand -Arguments $rtArgs
+    if ($rc -ne 0) {
+        throw "WSL runtime command failed with exit code $rc."
     }
 }
 
@@ -111,8 +130,8 @@ switch ($Command) {
     }
     'attach' {
         Start-RuntimeHost
-        & $wsl -d $Distro -- $linuxRuntime attach @OpenCodeArgs
-        if ($LASTEXITCODE -ne 0) { throw "OpenCode attach failed with exit code $LASTEXITCODE." }
+        $attachRc = Invoke-WslCommand -Arguments (@('-d', $Distro, '--', $linuxRuntime, 'attach') + $OpenCodeArgs)
+        if ($attachRc -ne 0) { throw "OpenCode attach failed with exit code $attachRc." }
     }
     'logs' { Invoke-WslRuntime -RuntimeArguments (@('logs') + $OpenCodeArgs) }
     'help' {

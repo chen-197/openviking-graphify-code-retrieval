@@ -19,6 +19,8 @@ $expectedSkillDir = [IO.Path]::GetFullPath((Join-Path $configFull "skills\openvi
 if (-not ([IO.Path]::GetFullPath($skillDir).TrimEnd('\', '/')).Equals($expectedSkillDir, [StringComparison]::OrdinalIgnoreCase)) {
     throw "Unsafe SKILL path: $skillDir"
 }
+$scriptDir = if ($PSScriptRoot) { $PSScriptRoot } elseif ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { (Get-Location).Path }
+$fallbackSkillDir = Split-Path -Parent $scriptDir
 
 function Get-OwnedFileHash {
     param([string]$Path)
@@ -66,9 +68,13 @@ $sharedFiles = @(
     @{ Installed = "plugins\openviking-budget.ts"; Source = "scripts\openviking-budget.ts" }
 )
 foreach ($entry in $sharedFiles) {
+    $candidates = @($entry.Source | ForEach-Object { Join-Path $skillDir $_ })
+    if ($fallbackSkillDir -and -not ([IO.Path]::GetFullPath($fallbackSkillDir).TrimEnd('\', '/')).Equals($expectedSkillDir, [StringComparison]::OrdinalIgnoreCase)) {
+        $candidates += @($entry.Source | ForEach-Object { Join-Path $fallbackSkillDir $_ })
+    }
     Remove-OwnedSharedFile `
         -Installed (Join-Path $configFull $entry.Installed) `
-        -Source @($entry.Source | ForEach-Object { Join-Path $skillDir $_ })
+        -Source $candidates
 }
 
 if (Test-Path -LiteralPath $skillDir) {

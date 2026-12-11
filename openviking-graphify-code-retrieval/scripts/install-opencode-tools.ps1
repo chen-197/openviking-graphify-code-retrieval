@@ -38,7 +38,13 @@ if (-not $sourceFull.Equals($targetFull, [StringComparison]::OrdinalIgnoreCase))
     $timestamp = Get-Date -Format 'yyyyMMddHHmmss'
     foreach ($existing in @($target, $legacyTarget)) {
         if (Test-Path -LiteralPath $existing) {
-            $backup = Join-Path $backupRoot ((Split-Path $existing -Leaf) + "-$timestamp")
+            $baseBackup = Join-Path $backupRoot ((Split-Path $existing -Leaf) + "-$timestamp")
+            $backup = $baseBackup
+            $suffix = 1
+            while (Test-Path -LiteralPath $backup) {
+                $backup = "$baseBackup-$suffix"
+                $suffix++
+            }
             Move-Item -LiteralPath $existing -Destination $backup
         }
     }

@@ -2,7 +2,7 @@
 name: openviking-graphify-code-retrieval
 description: Enhance code retrieval with OpenViking and optional Graphify for unknown behavior, repository architecture, unresolved relationships, or explicit requests to use a code graph, including known symbols. Otherwise use native search/read for exact files, lines, scoped literals or bounded known-symbol traces.
 metadata:
-  version: "5.4.4"
+  version: "5.4.5"
 ---
 
 # Knowledge-Graph-Enhanced Code Retrieval

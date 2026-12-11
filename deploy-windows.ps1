@@ -24,6 +24,23 @@ function Write-Utf8NoBom([string]$Path, [string]$Content) {
     [IO.File]::WriteAllText($Path, $Content, [Text.UTF8Encoding]::new($false))
 }
 
+function Invoke-NativeChecked {
+    param([string]$FilePath, [string[]]$Arguments = @(), [switch]$CaptureStdout)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        if ($CaptureStdout) {
+            $output = & $FilePath @Arguments 2>$null
+            return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output }
+        } else {
+            & $FilePath @Arguments
+            return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $null }
+        }
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
 if (-not [Environment]::Is64BitOperatingSystem) { throw "The pinned Windows installer requires x86_64 Windows." }
 foreach ($name in @("python", "git", "rg")) {
     if (-not (Get-Command $name -ErrorAction SilentlyContinue)) { throw "Missing dependency: $name" }
@@ -61,22 +78,22 @@ foreach ($directory in @($localBin, (Split-Path $venv), $configDir, $openCodeDir
 $python = Join-Path $venv "Scripts\python.exe"
 $ov = Join-Path $venv "Scripts\ov.exe"
 if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
-    & python -m venv $venv
-    if ($LASTEXITCODE -ne 0) { throw "Unable to create the OpenViking virtual environment." }
+    $res = Invoke-NativeChecked "python" @("-m", "venv", $venv)
+    if ($res.ExitCode -ne 0) { throw "Unable to create the OpenViking virtual environment." }
 }
 $previousPipConfig = $env:PIP_CONFIG_FILE
 try {
     # An isolated venv must not inherit machine-wide extra indexes or trusted hosts.
     $env:PIP_CONFIG_FILE = "nul"
-    & $python -m pip install --disable-pip-version-check --quiet --upgrade "openviking==$OpenVikingVersion" --index-url $PypiIndex --timeout 30
-    if ($LASTEXITCODE -ne 0) { throw "OpenViking installation failed." }
+    $res = Invoke-NativeChecked $python @("-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--upgrade", "openviking==$OpenVikingVersion", "--index-url", $PypiIndex, "--timeout", "30")
+    if ($res.ExitCode -ne 0) { throw "OpenViking installation failed." }
 } finally {
     if ($null -eq $previousPipConfig) { Remove-Item Env:PIP_CONFIG_FILE -ErrorAction SilentlyContinue }
     else { $env:PIP_CONFIG_FILE = $previousPipConfig }
 }
 
-& $npm --prefix $openCodeRuntime install "opencode-windows-x64@$OpenCodeVersion" --registry $NpmRegistry --fetch-timeout 30000 --fetch-retries 3 --no-audit --no-fund
-if ($LASTEXITCODE -ne 0) { throw "OpenCode Windows runtime installation failed." }
+$res = Invoke-NativeChecked $npm @("--prefix", $openCodeRuntime, "install", "opencode-windows-x64@$OpenCodeVersion", "--registry", $NpmRegistry, "--fetch-timeout", "30000", "--fetch-retries", "3", "--no-audit", "--no-fund")
+if ($res.ExitCode -ne 0) { throw "OpenCode Windows runtime installation failed." }
 $installedOpenCode = Get-ChildItem -LiteralPath (Join-Path $openCodeRuntime "node_modules\opencode-windows-x64") -Filter "opencode.exe" -Recurse -File | Select-Object -First 1
 if (-not $installedOpenCode) { throw "The OpenCode package did not contain opencode.exe." }
 Copy-Item -LiteralPath $installedOpenCode.FullName -Destination (Join-Path $localBin "opencode.exe") -Force
@@ -86,14 +103,20 @@ if (-not (Test-Path -LiteralPath $openCodePackage -PathType Leaf)) {
     $package = [ordered]@{ private = $true; type = "module" }
     Write-Utf8NoBom $openCodePackage (($package | ConvertTo-Json -Depth 3) + "`n")
 }
-& $npm --prefix $openCodeDir install "@opencode-ai/plugin@$OpenCodeVersion" --no-save --package-lock=false --registry $NpmRegistry --fetch-timeout 30000 --fetch-retries 3 --no-audit --no-fund
-if ($LASTEXITCODE -ne 0) { throw "OpenCode plugin dependency installation failed." }
+$res = Invoke-NativeChecked $npm @("--prefix", $openCodeDir, "install", "@opencode-ai/plugin@$OpenCodeVersion", "--no-save", "--package-lock=false", "--registry", $NpmRegistry, "--fetch-timeout", "30000", "--fetch-retries", "3", "--no-audit", "--no-fund")
+if ($res.ExitCode -ne 0) { throw "OpenCode plugin dependency installation failed." }
 
 New-Item -ItemType Directory -Path $skillBackupDir -Force | Out-Null
 $skillBackupStamp = Get-Date -Format 'yyyyMMddHHmmss'
 foreach ($existingSkill in @($skillTarget, $legacySkillTarget)) {
     if (Test-Path -LiteralPath $existingSkill) {
-        $backup = Join-Path $skillBackupDir ((Split-Path $existingSkill -Leaf) + "-$skillBackupStamp")
+        $baseBackup = Join-Path $skillBackupDir ((Split-Path $existingSkill -Leaf) + "-$skillBackupStamp")
+        $backup = $baseBackup
+        $suffix = 1
+        while (Test-Path -LiteralPath $backup) {
+            $backup = "$baseBackup-$suffix"
+            $suffix++
+        }
         Move-Item -LiteralPath $existingSkill -Destination $backup
     }
 }
@@ -136,8 +159,15 @@ if ($env:OPENVIKING_ARK_API_KEY) {
     $credential = [Management.Automation.PSCredential]::new("OPENVIKING_ARK_API_KEY", $secureKey)
     $credential | Export-Clixml -LiteralPath (Join-Path $configDir "ark-key.clixml") -Force
 }
-& $ov language $OpenVikingLanguage | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "Unable to initialize the OpenViking display language." }
+$prevEapLang = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    & $ov language $OpenVikingLanguage | Out-Null
+    $langExit = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $prevEapLang
+}
+if ($langExit -ne 0) { throw "Unable to initialize the OpenViking display language." }
 
 Copy-Item -LiteralPath (Join-Path $scriptRoot "runtime\openviking-ready.ps1") -Destination (Join-Path $localBin "openviking-ready.ps1") -Force
 Copy-Item -LiteralPath (Join-Path $scriptRoot "runtime\opencode-openviking.ps1") -Destination (Join-Path $localBin "opencode-openviking.ps1") -Force
@@ -156,8 +186,9 @@ try {
     } else {
         Join-Path $localBin "opencode.exe"
     }
-    $skillJson = & $openCodeLauncher debug skill
-    $openCodeExitCode = $LASTEXITCODE
+    $skillRes = Invoke-NativeChecked $openCodeLauncher @("debug", "skill") -CaptureStdout
+    $skillJson = $skillRes.Output
+    $openCodeExitCode = $skillRes.ExitCode
 } finally {
     $env:OPENVIKING_ARK_API_KEY = $savedOpenVikingKey
 }

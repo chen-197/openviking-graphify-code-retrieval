@@ -30,7 +30,14 @@ if [[ "$source_real" != "$target_real" ]]; then
   install -d -m 700 "$backup_root"
   for existing in "$target_skill_dir" "$legacy_skill_dir"; do
     if [[ -e "$existing" ]]; then
-      mv "$existing" "$backup_root/$(basename "$existing")-$timestamp"
+      base_backup="$backup_root/$(basename "$existing")-$timestamp"
+      backup="$base_backup"
+      suffix=1
+      while [[ -e "$backup" ]]; do
+        backup="$base_backup-$suffix"
+        suffix=$((suffix + 1))
+      done
+      mv "$existing" "$backup"
     fi
   done
   install -d -m 700 "$target_skill_dir/scripts" "$target_skill_dir/references"

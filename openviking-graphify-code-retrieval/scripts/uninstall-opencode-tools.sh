@@ -40,6 +40,7 @@ config_dir=$(realpath -m -- "$config_dir")
 skill_dir="$config_dir/skills/openviking-graphify-code-retrieval"
 expected_skill_dir=$(realpath -m -- "$config_dir/skills/openviking-graphify-code-retrieval")
 [[ "$skill_dir" == "$expected_skill_dir" ]] || { echo "Unsafe SKILL path: $skill_dir" >&2; exit 2; }
+fallback_skill_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 remove_path() {
   local path=$1
@@ -77,16 +78,16 @@ remove_shared_if_owned() {
   fi
 }
 
-remove_shared_if_owned "$config_dir/tools/ov.ts" "$skill_dir/scripts/ov.ts" \
-  "$skill_dir/scripts/opencode-retrieval-tools.ts" "$skill_dir/scripts/opencode-audit-tools.ts" \
-  "$skill_dir/scripts/opencode-lazy-tools.ts"
-remove_shared_if_owned "$config_dir/tools/ov-read-transport.ts" "$skill_dir/scripts/ov-read-transport.ts"
-remove_shared_if_owned "$config_dir/tools/concept-pages.ts" "$skill_dir/scripts/concept-pages.ts"
-remove_shared_if_owned "$config_dir/tools/query-shape.ts" "$skill_dir/scripts/query-shape.ts"
-remove_shared_if_owned "$config_dir/tools/openviking-python-ast.py" "$skill_dir/scripts/python_ast_map.py"
-remove_shared_if_owned "$config_dir/tools/openviking-structural-map.py" "$skill_dir/scripts/structural_map.py"
-remove_shared_if_owned "$config_dir/tools/graphify-incremental.py" "$skill_dir/scripts/graphify_incremental.py"
-remove_shared_if_owned "$config_dir/plugins/openviking-budget.ts" "$skill_dir/scripts/openviking-budget.ts"
+remove_shared_if_owned "$config_dir/tools/ov.ts" \
+  "$skill_dir/scripts/ov.ts" "$skill_dir/scripts/opencode-retrieval-tools.ts" "$skill_dir/scripts/opencode-audit-tools.ts" "$skill_dir/scripts/opencode-lazy-tools.ts" \
+  "$fallback_skill_dir/scripts/ov.ts" "$fallback_skill_dir/scripts/opencode-retrieval-tools.ts" "$fallback_skill_dir/scripts/opencode-audit-tools.ts" "$fallback_skill_dir/scripts/opencode-lazy-tools.ts"
+remove_shared_if_owned "$config_dir/tools/ov-read-transport.ts" "$skill_dir/scripts/ov-read-transport.ts" "$fallback_skill_dir/scripts/ov-read-transport.ts"
+remove_shared_if_owned "$config_dir/tools/concept-pages.ts" "$skill_dir/scripts/concept-pages.ts" "$fallback_skill_dir/scripts/concept-pages.ts"
+remove_shared_if_owned "$config_dir/tools/query-shape.ts" "$skill_dir/scripts/query-shape.ts" "$fallback_skill_dir/scripts/query-shape.ts"
+remove_shared_if_owned "$config_dir/tools/openviking-python-ast.py" "$skill_dir/scripts/python_ast_map.py" "$fallback_skill_dir/scripts/python_ast_map.py"
+remove_shared_if_owned "$config_dir/tools/openviking-structural-map.py" "$skill_dir/scripts/structural_map.py" "$fallback_skill_dir/scripts/structural_map.py"
+remove_shared_if_owned "$config_dir/tools/graphify-incremental.py" "$skill_dir/scripts/graphify_incremental.py" "$fallback_skill_dir/scripts/graphify_incremental.py"
+remove_shared_if_owned "$config_dir/plugins/openviking-budget.ts" "$skill_dir/scripts/openviking-budget.ts" "$fallback_skill_dir/scripts/openviking-budget.ts"
 
 if [[ -e "$skill_dir" ]]; then
   if $dry_run; then
