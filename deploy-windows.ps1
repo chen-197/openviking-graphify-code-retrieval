@@ -103,8 +103,19 @@ if (-not (Test-Path -LiteralPath $openCodePackage -PathType Leaf)) {
     $package = [ordered]@{ private = $true; type = "module" }
     Write-Utf8NoBom $openCodePackage (($package | ConvertTo-Json -Depth 3) + "`n")
 }
-$res = Invoke-NativeChecked $npm @("--prefix", $openCodeDir, "install", "@opencode-ai/plugin@$OpenCodeVersion", "--no-save", "--package-lock=false", "--registry", $NpmRegistry, "--fetch-timeout", "30000", "--fetch-retries", "3", "--no-audit", "--no-fund")
+$res = Invoke-NativeChecked $npm @("--prefix", $openCodeDir, "install", "@opencode-ai/plugin@$OpenCodeVersion", "--save", "--save-exact", "--package-lock=true", "--registry", $NpmRegistry, "--fetch-timeout", "30000", "--fetch-retries", "3", "--no-audit", "--no-fund")
 if ($res.ExitCode -ne 0) { throw "OpenCode plugin dependency installation failed." }
+$openCodePluginDir = Join-Path $openCodeDir "node_modules\@opencode-ai\plugin"
+$openCodeLockPath = Join-Path $openCodeDir "package-lock.json"
+if (-not (Test-Path -LiteralPath $openCodePluginDir -PathType Container)) { throw "Missing installed OpenCode plugin directory: $openCodePluginDir" }
+if (-not (Test-Path -LiteralPath $openCodeLockPath -PathType Leaf)) { throw "Missing OpenCode package-lock.json: $openCodeLockPath" }
+# PowerShell 5.1 ConvertFrom-Json rejects empty-string JSON keys like packages."",
+# so validate the package.json vs package-lock.json invariant with Python.
+$lockCheckScript = "import json, pathlib, sys; d = pathlib.Path(sys.argv[1]); pkg = json.loads((d / 'package.json').read_text(encoding='utf-8-sig')); lock = json.loads((d / 'package-lock.json').read_text(encoding='utf-8-sig')); fields = ('dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'); expected = {'@opencode-ai/plugin'}; [expected.update((pkg.get(f) or {}).keys()) for f in fields]; root = (lock.get('packages') or {}).get('') or {}; locked = set(); [locked.update((root.get(f) or {}).keys()) for f in fields]; missing = sorted(expected - locked); sys.exit(', '.join(missing) if missing else 0)"
+$lockRes = Invoke-NativeChecked $python @("-c", $lockCheckScript, $openCodeDir) -CaptureStdout
+if ($lockRes.ExitCode -ne 0) {
+    throw "OpenCode package-lock.json validation failed for $openCodeDir."
+}
 
 New-Item -ItemType Directory -Path $skillBackupDir -Force | Out-Null
 $skillBackupStamp = Get-Date -Format 'yyyyMMddHHmmss'

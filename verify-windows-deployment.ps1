@@ -45,9 +45,29 @@ $skills = $skillRes.Output | ConvertFrom-Json
 if (-not ($skills | Where-Object { $_.name -eq "openviking-graphify-code-retrieval" })) { throw "SKILL load check failed." }
 Write-Output "skill_load=pass"
 
+$openCodeDir = if ($env:OPENCODE_CONFIG_DIR) { $env:OPENCODE_CONFIG_DIR } else { Join-Path $HOME ".config\opencode" }
+$remediation = "Run: npm.cmd --prefix `"$openCodeDir`" install --save --save-exact --package-lock=true `"@opencode-ai/plugin@1.18.1`""
+$pluginDir = Join-Path $openCodeDir "node_modules\@opencode-ai\plugin"
+$pkgPath = Join-Path $openCodeDir "package.json"
+$lockPath = Join-Path $openCodeDir "package-lock.json"
+if (-not (Test-Path -LiteralPath $pluginDir -PathType Container)) {
+    throw "Missing OpenCode plugin directory: $pluginDir. $remediation"
+}
+if (-not (Test-Path -LiteralPath $pkgPath -PathType Leaf) -or -not (Test-Path -LiteralPath $lockPath -PathType Leaf)) {
+    throw "Missing OpenCode package.json or package-lock.json in $openCodeDir. $remediation"
+}
+$venvPython = Join-Path $venv "Scripts\python.exe"
+$pythonExe = if (Test-Path -LiteralPath $venvPython -PathType Leaf) { $venvPython } else { "python" }
+$lockCheckScript = "import json, pathlib, sys; d = pathlib.Path(sys.argv[1]); pkg = json.loads((d / 'package.json').read_text(encoding='utf-8-sig')); lock = json.loads((d / 'package-lock.json').read_text(encoding='utf-8-sig')); fields = ('dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'); expected = {'@opencode-ai/plugin'}; [expected.update((pkg.get(f) or {}).keys()) for f in fields]; root = (lock.get('packages') or {}).get('') or {}; locked = set(); [locked.update((root.get(f) or {}).keys()) for f in fields]; missing = sorted(expected - locked); sys.exit(', '.join(missing) if missing else 0)"
+$lockRes = Invoke-NativeSafe $pythonExe @("-c", $lockCheckScript, $openCodeDir) -CaptureStdout
+if ($lockRes.ExitCode -ne 0) {
+    throw "OpenCode package-lock.json in $openCodeDir is invalid or incomplete. $remediation"
+}
+Write-Output "opencode_plugin_lockfile=pass"
+
 $resolvedProfile = $ToolProfile
 if ($resolvedProfile -eq "auto") {
-    $ovToolFile = Join-Path $HOME ".config\opencode\tools\ov.ts"
+    $ovToolFile = Join-Path $openCodeDir "tools\ov.ts"
     if (Test-Path -LiteralPath $ovToolFile -PathType Leaf) {
         $toolContent = Get-Content -Raw -Path $ovToolFile
         if ($toolContent -match "lazy-tool-runtime|opencode-lazy-tools") {

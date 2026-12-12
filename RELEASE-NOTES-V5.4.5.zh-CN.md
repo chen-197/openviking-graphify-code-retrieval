@@ -4,7 +4,7 @@
 
 `v5.4.5` 为 **跨平台安装、卸载、整机部署与服务启动 BUG 修复及文档升级版本**。核心检索引擎（[ov.ts](openviking-graphify-code-retrieval/scripts/ov.ts)、[lazy-tool-runtime.ts](openviking-graphify-code-retrieval/scripts/lazy-tool-runtime.ts)）与 [SKILL.md](openviking-graphify-code-retrieval/SKILL.md) 正文（`5,035` 字符）与已全量验证通过的 `v5.4.4` 完全一致（0 新增模型消耗，完整继承 `v5.4.4` 的 60 场全量对照盲评结果），重点解决 Windows 与 Linux 下安装、卸载、启动边界 BUG，并新增中英文双语 README 全景文档：
 
-### 一、Windows / Linux 安装、卸载与启动 BUG 修复（6 项）
+### 一、Windows / Linux 安装、卸载与启动 BUG 修复（7 项）
 
 1. **移除 Windows 通用启动器硬编码历史路径**（[runtime/opencode-openviking.ps1](runtime/opencode-openviking.ps1)）：
    - 移除对本机实验目录和专用脚本的硬编码引用；改为先调同目录 `openviking-ready.ps1`，再注入 `OPENVIKING_CLI` / `ovcli.conf`、剥离 `OPENVIKING_ARK_API_KEY` 后调用本机 `opencode.exe`，与 Linux 版 [runtime/opencode-openviking](runtime/opencode-openviking) 行为完全一致。
@@ -18,6 +18,8 @@
    - 在下载依赖前提前检查 `$HOME` 是否包含空格以及 `systemctl --user show-environment` 是否可用（未启用 systemd 的 WSL2 环境将提前给出明确指引）；支持通过 `OPENCODE_SHA512` 环境变量配合 `OPENCODE_VERSION` 覆盖升级；修正未配置 `ov.conf` 时的末尾状态提示文案。
 6. **修复同 1 秒内连续重装导致的备份目录撞名**（[install-opencode-tools.ps1](openviking-graphify-code-retrieval/scripts/install-opencode-tools.ps1)、[install-opencode-tools.sh](openviking-graphify-code-retrieval/scripts/install-opencode-tools.sh)、[deploy-windows.ps1](deploy-windows.ps1)、[deploy-linux.sh](deploy-linux.sh)）：
    - 在生成 `skill-backups/<name>-<timestamp>` 备份目录时增加重名序号递增后缀（`-1`, `-2`, ...），确保高频自动化安装不冲突。
+
+7. **部署依赖锁定（主分支更新，2026-12-12）**。整机部署保存与 OpenCode 版本匹配的 `@opencode-ai/plugin`，生成并检查 `package-lock.json`。部署自检也会核对锁文件中的依赖条目，并按实际 OpenCode 配置目录识别工具配置。[Linux 部署](deploy-linux.sh) · [Windows 部署](deploy-windows.ps1)
 
 ### 二、文档与可视化升级
 

@@ -112,7 +112,36 @@ EOF
 fi
 npm install --prefix "$opencode_dir" --registry "$NPM_REGISTRY" \
   --fetch-timeout 30000 --fetch-retries 3 --no-audit --no-fund \
-  --no-save --package-lock=false "@opencode-ai/plugin@$OPENCODE_VERSION"
+  --save --save-exact --package-lock=true "@opencode-ai/plugin@$OPENCODE_VERSION"
+python3 - "$opencode_dir" <<'PY'
+import json
+import pathlib
+import sys
+
+opencode_dir = pathlib.Path(sys.argv[1])
+plugin_dir = opencode_dir / "node_modules" / "@opencode-ai" / "plugin"
+pkg_path = opencode_dir / "package.json"
+lock_path = opencode_dir / "package-lock.json"
+if not plugin_dir.is_dir():
+    raise SystemExit(f"Missing installed OpenCode plugin directory: {plugin_dir}")
+if not pkg_path.is_file():
+    raise SystemExit(f"Missing OpenCode package.json: {pkg_path}")
+if not lock_path.is_file():
+    raise SystemExit(f"Missing OpenCode package-lock.json: {lock_path}")
+pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+lock = json.loads(lock_path.read_text(encoding="utf-8"))
+fields = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
+expected = {"@opencode-ai/plugin"}
+for field in fields:
+    expected.update((pkg.get(field) or {}).keys())
+root_pkg = (lock.get("packages") or {}).get("") or {}
+locked = set()
+for field in fields:
+    locked.update((root_pkg.get(field) or {}).keys())
+missing = sorted(expected - locked)
+if missing:
+    raise SystemExit(f"OpenCode package-lock.json missing entries: {missing}")
+PY
 
 if [[ ! -s "$opencode_server_env" ]]; then
   opencode_server_password="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"

@@ -16,10 +16,44 @@ echo "opencode_config=pass"
 timeout 60 "$HOME/.local/bin/opencode-openviking" debug skill \
   | python3 -c 'import json,sys; d=json.load(sys.stdin); n=[x.get("name") for x in d]; assert "openviking-graphify-code-retrieval" in n; print("skill_load=pass")'
 
+opencode_dir="${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}"
+python3 - "$opencode_dir" <<'PY'
+import json
+import pathlib
+import sys
+
+opencode_dir = pathlib.Path(sys.argv[1])
+plugin_dir = opencode_dir / "node_modules" / "@opencode-ai" / "plugin"
+pkg_path = opencode_dir / "package.json"
+lock_path = opencode_dir / "package-lock.json"
+remediation = (
+    f'Run: npm install --prefix "{opencode_dir}" --save --save-exact '
+    '--package-lock=true "@opencode-ai/plugin@1.18.1"'
+)
+if not plugin_dir.is_dir():
+    raise SystemExit(f"Missing OpenCode plugin directory: {plugin_dir}. {remediation}")
+if not pkg_path.is_file() or not lock_path.is_file():
+    raise SystemExit(f"Missing OpenCode package.json or package-lock.json in {opencode_dir}. {remediation}")
+pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+lock = json.loads(lock_path.read_text(encoding="utf-8"))
+fields = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
+expected = {"@opencode-ai/plugin"}
+for field in fields:
+    expected.update((pkg.get(field) or {}).keys())
+root_pkg = (lock.get("packages") or {}).get("") or {}
+locked = set()
+for field in fields:
+    locked.update((root_pkg.get(field) or {}).keys())
+missing = sorted(expected - locked)
+if missing:
+    raise SystemExit(f"OpenCode package-lock.json missing entries ({missing}). {remediation}")
+print("opencode_plugin_lockfile=pass")
+PY
+
 OPENVIKING_TOOL_PROFILE="${OPENVIKING_TOOL_PROFILE:-auto}"
 resolved_profile="$OPENVIKING_TOOL_PROFILE"
 if [[ "$resolved_profile" == "auto" ]]; then
-  ov_tool_file="$HOME/.config/opencode/tools/ov.ts"
+  ov_tool_file="$opencode_dir/tools/ov.ts"
   if [[ -f "$ov_tool_file" ]] && grep -Eq "lazy-tool-runtime|opencode-lazy-tools" "$ov_tool_file"; then
     resolved_profile="lazy"
   else
